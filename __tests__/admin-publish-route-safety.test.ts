@@ -30,6 +30,15 @@ describe("admin publish route safety", () => {
     expect(source).not.toContain('git(["push", "origin", "main"], cwd)');
   });
 
+  it("pushes to an existing PR only through the branch re-read from GitHub, never with force", () => {
+    const source = fs.readFileSync(path.join(process.cwd(), "app/api/admin/publish/route.ts"), "utf-8");
+
+    expect(source).toContain("getOpenPublishPr(cwd, body.prNumber)");
+    expect(source).toContain("`HEAD:refs/heads/${pr.branch}`");
+    expect(source).not.toMatch(/"push"[^\n]*(--force|"-f"|\+HEAD:)/);
+    expect(source).not.toMatch(/body\.branch/);
+  });
+
   it("returns an unsuccessful response when the direct push cannot be completed", () => {
     const source = fs.readFileSync(path.join(process.cwd(), "app/api/admin/publish/route.ts"), "utf-8");
 

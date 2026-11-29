@@ -8,6 +8,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { findPrForPaths, type PublishPr } from "@/lib/publish-pr-shared";
+import { OpenPrsPanel } from "./open-prs-panel";
 
 function TranslationPreview({ filePath }: { filePath: string }) {
   const [content, setContent] = useState<string | null>(null);
@@ -111,7 +113,7 @@ interface SelectedPost {
   includeEn: boolean;
 }
 
-type PublishMode = "direct" | "pr";
+type PublishMode = "direct" | "pr" | "pr-update";
 
 interface AiProvider {
   id: string;
@@ -147,10 +149,16 @@ function getQualityWarnings(post: PostInfo, frontmatter: Frontmatter): string[] 
   return warnings;
 }
 
-function getPublishActionLabel(mode: PublishMode, autoPush: boolean) {
+function getPublishActionLabel(mode: PublishMode, autoPush: boolean, prNumber?: number | null) {
   if (mode === "pr") return "PR 생성 후 리뷰/머지";
+  if (mode === "pr-update") return prNumber ? `열린 PR #${prNumber} 브랜치에 커밋을 더해 푸시 (force 없음)` : "커밋을 더할 PR 을 고르세요";
   if (autoPush) return "최신 origin/main 기준 커밋 후 origin/main으로 푸시";
   return "최신 origin/main 기준 로컬 publish 브랜치에 커밋 (푸시 없음)";
+}
+
+/** 글이 걸려 있는 열린 발행 PR 을 찾을 때 보는 경로(한국어 · 영어 · 썸네일). */
+function postPaths(post: PostInfo): Array<string | undefined> {
+  return [post.filePath, post.enFilePath, post.image?.startsWith("/") ? `public${post.image}` : undefined];
 }
 
 function getReviewSummary(review: string) {
@@ -194,6 +202,34 @@ export default function PublishPage() {
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
   const [previewPost, setPreviewPost] = useState<PostInfo | null>(null);
   const [pendingAiSuggestion, setPendingAiSuggestion] = useState<PendingAiSuggestion | null>(null);
+  const [openPrs, setOpenPrs] = useState<PublishPr[]>([]);
+  const [prsError, setPrsError] = useState<string | null>(null);
+  const [targetPrNumber, setTargetPrNumber] = useState<number | null>(null);
+
+  const loadPosts = () =>
+    fetch("/api/admin/posts")
+      .then((r) => r.json())
+      .then((data) => {
+        setPosts(data.posts || []);
+        setAllCategories(data.categories || []);
+        setAllTags(data.tags || []);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+
+  // 열린 발행 PR. 못 읽어도 발행 화면은 그대로 쓴다.
+  const loadPrs = () =>
+    fetch("/api/admin/publish/prs")
+      .then((r) => r.json())
+      .then((data) => {
+        const prs: PublishPr[] = data.prs || [];
+        setOpenPrs(prs);
+        setPrsError(data.success === false ? data.error || "열린 PR 을 읽지 못했습니다" : null);
+        setTargetPrNumber((current) => (current && prs.some((pr) => pr.number === current) ? current : null));
+      })
+      .catch(() => {});
+
+  const prForPost = (post: PostInfo) => findPrForPaths(openPrs, postPaths(post));
 
   // Helper functions for localStorage persistence
   const updateGeneratedFiles = (updater: (prev: Map<string, string[]>) => Map<string, string[]>) => {
@@ -237,16 +273,8 @@ export default function PublishPage() {
       console.error("Failed to load persisted data:", e);
     }
 
-    // Fetch posts
-    fetch("/api/admin/posts")
-      .then((r) => r.json())
-      .then((data) => {
-        setPosts(data.posts || []);
-        setAllCategories(data.categories || []);
-        setAllTags(data.tags || []);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    loadPosts();
+    loadPrs();
 
     // Fetch available AI providers
     fetch("/api/admin/ai/providers")
@@ -306,6 +334,12 @@ export default function PublishPage() {
       }
       return next;
     });
+    // 이미 PR 에 올라간 글을 고르면 새 PR 을 또 만들지 않고 그 PR 에 이어 붙이는 것이 기본이다.
+    const pr = selectedPosts.has(post.filePath) ? undefined : prForPost(post);
+    if (pr) {
+      setMode("pr-update");
+      setTargetPrNumber(pr.number);
+    }
     setResult(null);
   };
 
@@ -580,6 +614,10 @@ export default function PublishPage() {
 
   const handlePublish = async () => {
     if (selectedPosts.size === 0) return;
+    if (mode === "pr-update" && !targetPrNumber) {
+      setResult({ success: false, message: "커밋을 더할 PR 을 고르세요" });
+      return;
+    }
     setPublishing(true);
     setResult(null);
     try {
@@ -596,20 +634,32 @@ export default function PublishPage() {
       const res = await fetch("/api/admin/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ posts: postsPayload, mode, autoPush }),
+        body: JSON.stringify({ posts: postsPayload, mode, autoPush, ...(mode === "pr-update" ? { prNumber: targetPrNumber } : {}) }),
       });
       const data = await res.json();
       if (data.success) {
         if (data.mode === "pr") {
           setResult({ success: true, message: `PR 생성 완료! ${data.prUrl}` });
+        } else if (data.mode === "pr-update") {
+          setResult({
+            success: true,
+            message: data.changed
+              ? `PR #${data.prNumber} 에 커밋을 더했습니다 (${data.hash}) ${data.prUrl}`
+              : data.message || `PR #${data.prNumber} 과 달라진 내용이 없습니다`,
+          });
         } else {
           const pushMsg = data.pushed
             ? "origin/main 푸시 완료"
             : `로컬 커밋 완료 · 브랜치 ${data.branch || "publish/*"}`;
           setResult({ success: true, message: `${pushMsg} (${data.hash})` });
         }
-        const publishedPaths = new Set(selectedPosts.keys());
-        setPosts((prev) => prev.filter((p) => !publishedPaths.has(p.filePath)));
+        // main 에 바로 넣은 글만 목록에서 뺀다. PR 에 올린 글은 남겨 두어 더 고치고 워크벤치를 다시 돌린 뒤 같은 PR 에 커밋한다.
+        if (data.mode === "direct") {
+          const publishedPaths = new Set(selectedPosts.keys());
+          setPosts((prev) => prev.filter((p) => !publishedPaths.has(p.filePath)));
+        } else {
+          loadPrs();
+        }
         setSelectedPosts(new Map());
         setEditingPost(null);
         clearPersistedData();
@@ -647,10 +697,28 @@ export default function PublishPage() {
     return <div className="flex items-center justify-center py-20"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>;
   }
 
+  const prsPanel = (
+    <OpenPrsPanel
+      prs={openPrs}
+      error={prsError}
+      onResult={setResult}
+      onChanged={() => {
+        loadPrs();
+        loadPosts();
+      }}
+    />
+  );
+
   if (posts.length === 0) {
     return (
       <div className="space-y-6">
         <div><h2 className="text-xl font-semibold">발행</h2></div>
+        {result && (
+          <div className={`rounded-lg p-3 text-sm ${result.success ? "bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"}`}>
+            {result.message}
+          </div>
+        )}
+        {prsPanel}
         <div className="flex flex-col items-center justify-center py-16 border border-dashed border-border rounded-lg">
           <div className="p-3 rounded-full bg-green-500/10 mb-4"><Check className="h-6 w-6 text-green-500" /></div>
           <p className="text-sm font-medium">발행할 포스트가 없습니다</p>
@@ -674,6 +742,8 @@ export default function PublishPage() {
           {result.message}
         </div>
       )}
+
+      {prsPanel}
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.2fr] gap-5">
         {/* Left: Post list */}
@@ -715,6 +785,7 @@ export default function PublishPage() {
                 tags: post.tags,
                 image: post.image,
               }).length;
+              const openPr = prForPost(post);
               return (
                 <div
                   key={post.filePath}
@@ -747,6 +818,12 @@ export default function PublishPage() {
                       {qualityWarningCount > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
                           경고 {qualityWarningCount}개
+                        </span>
+                      )}
+                      {openPr && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 dark:text-violet-400" title={openPr.title}>
+                          <GitPullRequest className="h-3 w-3" />
+                          PR #{openPr.number}
                         </span>
                       )}
                       {hasNonAsciiFilename(post.filePath) && (
@@ -1089,7 +1166,7 @@ export default function PublishPage() {
           {selectedPosts.size > 0 && (
             <div className="rounded-lg border border-border/60 p-4 space-y-3">
               <h3 className="text-sm font-semibold">발행 방식</h3>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   onClick={() => setMode("direct")}
                   className={`flex items-center gap-2 p-3 rounded-md border text-sm transition-colors ${
@@ -1119,7 +1196,55 @@ export default function PublishPage() {
                     <div className="text-[10px] text-muted-foreground">프리뷰 후 머지</div>
                   </div>
                 </button>
+                <button
+                  onClick={() => setMode("pr-update")}
+                  disabled={openPrs.length === 0}
+                  className={`flex items-center gap-2 p-3 rounded-md border text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                    mode === "pr-update"
+                      ? "border-primary/50 bg-primary/5 text-primary"
+                      : "border-border hover:bg-muted/50"
+                  }`}
+                >
+                  <GitCommit className="h-4 w-4" />
+                  <div className="text-left">
+                    <div className="font-medium">기존 PR 에 커밋</div>
+                    <div className="text-[10px] text-muted-foreground">
+                      {openPrs.length === 0 ? "열린 발행 PR 없음" : "열린 PR 에 이어 붙이기"}
+                    </div>
+                  </div>
+                </button>
               </div>
+
+              {mode === "pr-update" && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">커밋을 더할 PR</span>
+                  <select
+                    aria-label="커밋을 더할 PR"
+                    value={targetPrNumber ?? ""}
+                    onChange={(e) => setTargetPrNumber(e.target.value ? Number(e.target.value) : null)}
+                    className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                  >
+                    <option value="">PR 선택</option>
+                    {openPrs.map((pr) => (
+                      <option key={pr.number} value={pr.number}>#{pr.number} {pr.title}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {(() => {
+                const alreadyInPr = Array.from(selectedPosts.values())
+                  .map(({ post }) => prForPost(post))
+                  .filter((pr): pr is PublishPr => Boolean(pr))
+                  .filter((pr) => mode !== "pr-update" || pr.number !== targetPrNumber);
+                if (alreadyInPr.length === 0) return null;
+                const numbers = Array.from(new Set(alreadyInPr.map((pr) => `#${pr.number}`))).join(", ");
+                return (
+                  <p role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300">
+                    선택한 글이 이미 열린 PR {numbers} 에 올라가 있습니다. 같은 PR 에 이으려면 &apos;기존 PR 에 커밋&apos; 으로 그 PR 을 고르세요.
+                  </p>
+                );
+              })()}
 
               {mode === "direct" && (
                 <label className="flex items-center gap-3 cursor-pointer">
@@ -1203,7 +1328,7 @@ export default function PublishPage() {
                 className="rounded-md border border-blue-500/20 bg-blue-500/5 p-3 space-y-2 text-xs"
               >
                 <h4 className="font-semibold text-blue-700 dark:text-blue-300">발행 dry-run 요약</h4>
-                <p>실행 방식: {getPublishActionLabel(mode, autoPush)}</p>
+                <p>실행 방식: {getPublishActionLabel(mode, autoPush, targetPrNumber)}</p>
                 <p>선택한 포스트 {selectedPosts.size}개</p>
                 <div className="space-y-1 text-muted-foreground">
                   {Array.from(selectedPosts.values()).map(({ post }) => {
@@ -1220,17 +1345,19 @@ export default function PublishPage() {
 
               <button
                 onClick={() => setShowPublishConfirm(true)}
-                disabled={publishing}
+                disabled={publishing || (mode === "pr-update" && !targetPrNumber)}
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors w-full justify-center"
               >
                 {publishing ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : mode === "pr" ? (
                   <GitPullRequest className="h-4 w-4" />
+                ) : mode === "pr-update" ? (
+                  <GitCommit className="h-4 w-4" />
                 ) : (
                   <Rocket className="h-4 w-4" />
                 )}
-                {mode === "pr" ? `PR 생성 (${selectedPosts.size}개)` : (() => {
+                {mode === "pr" ? `PR 생성 (${selectedPosts.size}개)` : mode === "pr-update" ? `PR${targetPrNumber ? ` #${targetPrNumber}` : ""} 에 커밋 (${selectedPosts.size}개)` : (() => {
                   const allModified = Array.from(selectedPosts.values()).every((s) => s.post.gitStatus === "modified");
                   return allModified ? `수정하기 (${selectedPosts.size}개)` : `발행하기 (${selectedPosts.size}개)`;
                 })()}
@@ -1274,12 +1401,14 @@ export default function PublishPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {mode === "pr" ? "PR 생성 확인" : "발행 확인"}
+              {mode === "pr" ? "PR 생성 확인" : mode === "pr-update" ? "PR 커밋 확인" : "발행 확인"}
             </DialogTitle>
             <DialogDescription>
               {mode === "pr"
                 ? "다음 포스트로 PR을 생성합니다."
-                : autoPush
+                : mode === "pr-update"
+                  ? `다음 포스트의 지금 내용을 PR #${targetPrNumber} 에 커밋합니다.`
+                  : autoPush
                   ? "다음 포스트를 발행하고 자동으로 푸시합니다."
                   : "다음 포스트를 발행합니다."}
             </DialogDescription>
@@ -1287,7 +1416,7 @@ export default function PublishPage() {
 
           <div className="space-y-3 py-4 max-h-[400px] overflow-y-auto">
             <div className={`rounded-md border p-3 text-xs ${mode === "direct" ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300" : "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300"}`}>
-              실행 예정: {getPublishActionLabel(mode, autoPush)}
+              실행 예정: {getPublishActionLabel(mode, autoPush, targetPrNumber)}
             </div>
             {Array.from(selectedPosts.values()).map(({ post, frontmatter, includeEn }) => (
               <div key={post.filePath} className="rounded-md border border-border/40 p-3 space-y-2">
@@ -1351,7 +1480,7 @@ export default function PublishPage() {
               {publishing ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  {mode === "pr" ? "PR 생성 중..." : "발행 중..."}
+                  {mode === "pr" ? "PR 생성 중..." : mode === "pr-update" ? "PR 에 커밋 중..." : "발행 중..."}
                 </>
               ) : (
                 <>

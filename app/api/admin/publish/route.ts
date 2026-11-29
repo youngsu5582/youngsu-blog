@@ -7,6 +7,7 @@ import { updateFrontmatter } from "@/lib/frontmatter";
 import { validateMdx } from "@/lib/mdx-validator";
 import { buildContentFilePath, isAllowedGeneratedPath, normalizeRepoRelativePath } from "@/lib/admin-content-paths";
 import { BLOG_REPO_ROOT } from "@/lib/blog-repo-root";
+import { fetchPublishBranch, getOpenPublishPr, PublishPrError } from "@/lib/publish-pr";
 
 function git(args: string[], cwd: string) {
   return execFileSync("git", args, { cwd, encoding: "utf-8" });
@@ -119,15 +120,19 @@ function prepareFiles(posts: PublishPost[], sourceRoot: string, targetRoot: stri
   return filesToCommit;
 }
 
-function buildCommitMessage(posts: PublishPost[]): string {
+type PublishMode = "direct" | "pr" | "pr-update";
+const PUBLISH_MODES: readonly PublishMode[] = ["direct", "pr", "pr-update"];
+
+/** `forceAction` 은 이미 열린 PR 에 더하는 커밋처럼 글의 git 상태와 상관없이 동작이 정해진 경우에 쓴다. */
+function buildCommitMessage(posts: PublishPost[], forceAction?: "수정"): string {
   if (posts.length === 1) {
     const post = posts[0];
-    const action = post.gitStatus === "modified" ? "수정" : "발행";
+    const action = forceAction ?? (post.gitStatus === "modified" ? "수정" : "발행");
     return `docs: '${post.frontmatter.title || post.slug}' ${action}`;
   }
   const hasModified = posts.some((p) => p.gitStatus === "modified");
   const hasNew = posts.some((p) => p.gitStatus !== "modified");
-  const action = hasModified && hasNew ? "발행/수정" : hasModified ? "수정" : "발행";
+  const action = forceAction ?? (hasModified && hasNew ? "발행/수정" : hasModified ? "수정" : "발행");
   const titles = posts.map((p) => `- ${p.frontmatter.title || p.slug}`).join("\n");
   return `docs: ${posts.length}개 포스트 ${action}\n\n${titles}`;
 }
@@ -143,10 +148,12 @@ function makeBranchName(posts: PublishPost[]): string {
   return `publish/${date}-${slug}-${time}`;
 }
 
-function commitFiles(worktreePath: string, filesToCommit: string[], commitMsg: string): string {
+/** 파일을 올리고 실제로 달라진 게 있을 때만 커밋한다. 기준 브랜치와 같으면 null — 빈 커밋을 만들지 않는다. */
+function commitFiles(worktreePath: string, filesToCommit: string[], commitMsg: string): string | null {
   for (const file of filesToCommit) {
     git(["add", "--", file], worktreePath);
   }
+  if (!git(["diff", "--cached", "--name-only"], worktreePath).trim()) return null;
 
   const tmpFile = path.join(os.tmpdir(), `admin-publish-${Date.now()}.txt`);
   try {
@@ -156,6 +163,11 @@ function commitFiles(worktreePath: string, filesToCommit: string[], commitMsg: s
   } finally {
     if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
   }
+}
+
+function prNumberFromUrl(url: string): number | undefined {
+  const match = url.match(/\/pull\/(\d+)/);
+  return match ? Number(match[1]) : undefined;
 }
 
 function removeWorktree(cwd: string, worktreePath: string) {
@@ -214,14 +226,56 @@ export async function POST(req: Request) {
     const posts: PublishPost[] = body.posts ?? [
       { slug: body.slug, frontmatter: body.frontmatter, includeEn: body.includeEn, enSlug: body.enSlug },
     ];
-    const mode: "direct" | "pr" = body.mode ?? "direct";
+    const mode: PublishMode = body.mode ?? "direct";
     const autoPush: boolean = body.autoPush ?? false;
 
     const validationErrors = await validatePosts(posts);
     if (validationErrors.length > 0) return validationResponse(validationErrors);
 
-    if (mode !== "pr" && mode !== "direct") {
+    if (!PUBLISH_MODES.includes(mode)) {
       return NextResponse.json({ success: false, phase: "request", error: "지원하지 않는 발행 방식입니다" }, { status: 400 });
+    }
+
+    if (mode === "pr-update") {
+      // 이미 열린 발행 PR 의 브랜치 위에 커밋을 더한다. 브랜치는 화면이 아니라 GitHub 에서 다시 읽은 값을 쓴다.
+      const pr = getOpenPublishPr(cwd, body.prNumber);
+      fetchPublishBranch(cwd, pr.branch);
+      worktreePath = makeWorktreePath();
+      git(["worktree", "add", "--detach", worktreePath, `origin/${pr.branch}`], cwd);
+
+      const filesToCommit = prepareFiles(posts, cwd, worktreePath);
+      if (filesToCommit.length === 0) {
+        return NextResponse.json({ success: false, phase: "prepare", error: "발행할 파일이 없습니다" }, { status: 400 });
+      }
+
+      let hash = commitFiles(worktreePath, filesToCommit, buildCommitMessage(posts, "수정"));
+      const prInfo = { mode: "pr-update", prNumber: pr.number, prUrl: pr.url, branch: pr.branch, files: filesToCommit };
+      if (!hash) {
+        return NextResponse.json({ success: true, ...prInfo, changed: false, message: `PR #${pr.number} 과 달라진 내용이 없어 커밋하지 않았습니다` });
+      }
+
+      // force 로 밀지 않는다. 그 사이 PR 브랜치가 바뀌었으면 한 번만 그 위로 옮겨 다시 푸시한다.
+      try {
+        git(["push", "origin", `HEAD:refs/heads/${pr.branch}`], worktreePath);
+      } catch (firstError) {
+        try {
+          fetchPublishBranch(cwd, pr.branch);
+          git(["rebase", `origin/${pr.branch}`], worktreePath);
+          git(["push", "origin", `HEAD:refs/heads/${pr.branch}`], worktreePath);
+          hash = git(["rev-parse", "--short", "HEAD"], worktreePath).trim();
+        } catch (retryError) {
+          try { git(["rebase", "--abort"], worktreePath); } catch {}
+          return NextResponse.json({
+            success: false,
+            ...prInfo,
+            phase: "push",
+            error: `PR #${pr.number} 브랜치에 푸시하지 못했습니다. PR 이 다른 곳에서 바뀌었다면 'PR 에서 가져오기' 로 맞춘 뒤 다시 하세요.\n`
+              + [commandErrorMessage(firstError), commandErrorMessage(retryError)].join("\n재시도 결과: "),
+          }, { status: 409 });
+        }
+      }
+
+      return NextResponse.json({ success: true, ...prInfo, changed: true, hash });
     }
 
     // Every publish operation starts from the latest remote main. This avoids
@@ -240,7 +294,11 @@ export async function POST(req: Request) {
     }
 
     const commitMsg = buildCommitMessage(posts);
-    let hash = commitFiles(worktreePath, filesToCommit, commitMsg);
+    const committed = commitFiles(worktreePath, filesToCommit, commitMsg);
+    if (!committed) {
+      return NextResponse.json({ success: false, phase: "prepare", error: "origin/main 과 달라진 내용이 없어 커밋하지 않았습니다" }, { status: 400 });
+    }
+    let hash = committed;
     keepLocalBranch = true;
 
     if (mode === "pr") {
@@ -259,6 +317,7 @@ export async function POST(req: Request) {
         files: filesToCommit,
         branch: branchName,
         prUrl,
+        prNumber: prNumberFromUrl(prUrl),
       });
     }
 
@@ -315,6 +374,9 @@ export async function POST(req: Request) {
       branch: branchName,
     });
   } catch (err) {
+    if (err instanceof PublishPrError) {
+      return NextResponse.json({ success: false, phase: "request", error: err.message }, { status: err.status });
+    }
     return NextResponse.json({
       success: false,
       phase: "git",
