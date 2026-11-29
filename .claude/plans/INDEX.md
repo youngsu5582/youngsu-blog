@@ -2,6 +2,7 @@
 Last updated: 2026-11-13
 
 ## Active
+- [2026-11-29-publish-pr-update/](2026-11-29-publish-pr-update/) — 열린 발행 PR 에 추가 커밋 · 수정 · Workbench 기능 쓰기
 - [2026-11-13-static-tag-category/](2026-11-13-static-tag-category/) — 태그·카테고리 페이지 정적 생성으로 Vercel Active CPU 절감
 
 ## Completed
