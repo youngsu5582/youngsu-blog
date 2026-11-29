@@ -87,6 +87,36 @@ describe("TagInput", () => {
     ]);
   });
 
+  it("드래그 중 커서가 칩 안의 글자 · 버튼으로 옮겨 가도 놓을 자리 표시가 사라지지 않는다", () => {
+    render(
+      <TagInput
+        label="태그"
+        values={["homeserver", "docker-compose", "uptime-kuma"]}
+        suggestions={[]}
+        onChange={vi.fn()}
+      />
+    );
+
+    const draggedTag = screen.getByText("uptime-kuma").closest("span")!;
+    const targetTag = screen.getByText("docker-compose").closest("span")!;
+    const innerButton = screen.getByRole("button", { name: "docker-compose 태그 드래그" });
+
+    fireEvent.dragStart(draggedTag);
+    fireEvent.dragEnter(targetTag);
+    // 칩 안으로 들어가면 칩에 dragleave 가 먼저/나중에 섞여 온다 — 칩 밖으로 나간 게 아니다.
+    fireEvent.dragEnter(innerButton);
+    // jsdom 은 DragEvent 생성자가 없어 relatedTarget 이 빠진다. 같은 이름의 MouseEvent 로 보낸다.
+    fireEvent(targetTag, new MouseEvent("dragleave", { bubbles: true, relatedTarget: innerButton }));
+    expect(screen.getByText("여기에 놓기")).toBeTruthy();
+
+    // relatedTarget 이 없는 브라우저에서 지워져도 dragover 가 다시 표시한다.
+    fireEvent.dragLeave(targetTag);
+    expect(screen.queryByText("여기에 놓기")).toBeNull();
+    fireEvent.dragOver(innerButton);
+    expect(screen.getByText("여기에 놓기")).toBeTruthy();
+    expect(targetTag.className).toContain("ring-primary");
+  });
+
   it("드래그 없이 버튼으로 태그 순서를 한 칸씩 바꿀 수 있다", () => {
     const handleChange = vi.fn();
 
