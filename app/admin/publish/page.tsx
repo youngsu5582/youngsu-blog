@@ -29,7 +29,7 @@ function TranslationPreview({ filePath }: { filePath: string }) {
   if (!content) return <p className="text-[10px] text-muted-foreground">미리보기를 불러올 수 없습니다</p>;
 
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none text-xs">
+    <div className="prose prose-sm dark:prose-invert max-w-none text-xs break-words">
       <ReactMarkdown remarkPlugins={[remarkGfm]}>{content.slice(0, 1500)}</ReactMarkdown>
       {content.length > 1500 && <p className="text-[10px] text-muted-foreground mt-2">... (일부만 표시)</p>}
     </div>
@@ -745,9 +745,10 @@ export default function PublishPage() {
 
       {prsPanel}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_1.2fr] gap-5">
+      {/* 두 열은 내용 길이에 밀려 넓어지지 않는다. 1fr 은 minmax(auto, 1fr) 이라 긴 제목 · 버튼 줄이 열을 화면 밖까지 민다. */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-5">
         {/* Left: Post list */}
-        <div className="rounded-lg border border-border/60 p-4 space-y-3">
+        <div className="min-w-0 rounded-lg border border-border/60 p-4 space-y-3">
           <h3 className="text-sm font-semibold">포스트 선택 (복수 가능)</h3>
           <div className="relative">
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -804,30 +805,30 @@ export default function PublishPage() {
                     className="mt-1 rounded border-border"
                   />
                   <button
-                    className="flex-1 text-left"
+                    className="min-w-0 flex-1 text-left"
                     onClick={() => {
                       if (!isSelected) toggleSelect(post);
                       else setEditingPost(post.filePath);
                     }}
                   >
                     <div className="flex items-center gap-2">
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${post.gitStatus === "new" ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"}`}>
+                      <span className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded font-mono ${post.gitStatus === "new" ? "bg-green-500/10 text-green-600" : "bg-amber-500/10 text-amber-600"}`}>
                         {post.gitStatus === "new" ? "NEW" : "MOD"}
                       </span>
-                      <span className="text-sm font-medium truncate">{post.title}</span>
+                      <span className="min-w-0 truncate text-sm font-medium" title={post.title}>{post.title}</span>
                       {qualityWarningCount > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
                           경고 {qualityWarningCount}개
                         </span>
                       )}
                       {openPr && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 dark:text-violet-400" title={openPr.title}>
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-600 dark:text-violet-400" title={openPr.title}>
                           <GitPullRequest className="h-3 w-3" />
                           PR #{openPr.number}
                         </span>
                       )}
                       {hasNonAsciiFilename(post.filePath) && (
-                        <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-500" title="slug에 한글이 포함되어 있습니다">
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-500" title="slug에 한글이 포함되어 있습니다">
                           <AlertTriangle className="h-3 w-3" />
                           <span className="font-medium">한글 slug</span>
                         </span>
@@ -848,14 +849,14 @@ export default function PublishPage() {
         </div>
 
         {/* Right: Metadata + Publish */}
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           {editing ? (
             <>
               {/* Metadata */}
               <div className="rounded-lg border border-border/60 p-4 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold truncate">{editing.post.title}</h3>
-                  <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="min-w-0 flex-1 basis-48 truncate text-sm font-semibold" title={editing.post.title}>{editing.post.title}</h3>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       onClick={() => setPreviewPost(editing.post)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border border-border text-foreground hover:bg-muted/50 transition-colors"
@@ -986,7 +987,7 @@ export default function PublishPage() {
                       value={editing.frontmatter.image || ""}
                       onChange={(e) => updateFrontmatter(editingPost!, { ...editing.frontmatter, image: e.target.value || undefined })}
                       placeholder="https://... 또는 /assets/img/..."
-                      className="flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
+                      className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
                       disabled={thumbnailLoading}
                     />
                     <select
@@ -1086,7 +1087,7 @@ export default function PublishPage() {
                   </div>
                   {/* Translation preview */}
                   {editing.post.hasEnVersion && editing.post.enFilePath && (
-                    <div className="mt-2 p-3 rounded-md border border-blue-500/20 bg-blue-500/5 max-h-48 overflow-y-auto">
+                    <div className="mt-2 p-3 rounded-md border border-blue-500/20 bg-blue-500/5 max-h-48 overflow-auto">
                       <div className="flex items-center gap-1.5 mb-2">
                         <div className="w-2 h-2 rounded-full bg-blue-500" />
                         <span className="text-[10px] font-medium text-muted-foreground">번역 미리보기</span>
