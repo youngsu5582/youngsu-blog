@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { TagInput } from "@/components/admin/tag-input";
+import { WorkbenchPanel } from "@/components/admin/workbench-panel";
 import { RelatedPostsField } from "@/components/admin/related-posts-field";
 import { MarkdownToolbar } from "@/components/admin/markdown-toolbar";
 import { handleMarkdownIndentKeyDown } from "@/components/admin/markdown-editor-keyboard";
@@ -994,6 +995,18 @@ export default function EditPage() {
                   </div>
                 )}
               </div>
+
+              {/* 워크벤치 AI — 공개된 글 · PR 에 올라간 글 · 초안 어디서든 지금 편집 중인 내용으로 부른다 */}
+              <WorkbenchPanel
+                key={`${selectedItem.collection}/${selectedItem.slug}`}
+                collection={selectedItem.collection}
+                filePath={`content/${selectedItem.collection}/${selectedItem.slug}.mdx`}
+                slug={selectedItem.slug}
+                frontmatter={frontmatter}
+                body={body}
+                onApplyMetadata={(patch) => setFrontmatter((prev) => ({ ...prev, ...patch }))}
+                onThumbnailSaved={(url) => setFrontmatter((prev) => ({ ...prev, image: url }))}
+              />
 
               {/* Body editor + Preview */}
               <div

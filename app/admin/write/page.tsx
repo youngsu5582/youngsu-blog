@@ -18,6 +18,7 @@ import {
   Plus,
 } from "lucide-react";
 import { TagInput } from "@/components/admin/tag-input";
+import { WorkbenchPanel } from "@/components/admin/workbench-panel";
 import { RelatedPostsField } from "@/components/admin/related-posts-field";
 import { MarkdownToolbar } from "@/components/admin/markdown-toolbar";
 import { handleMarkdownIndentKeyDown } from "@/components/admin/markdown-editor-keyboard";
@@ -213,6 +214,8 @@ export default function WritePage() {
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
   const [slugManual, setSlugManual] = useState(false);
+  /** 이 화면에서 저장한 파일. 저장한 뒤 컬렉션이나 slug 를 바꾸면 더 이상 지금 글이 아니므로 쓰지 않는다. */
+  const [savedFilePath, setSavedFilePath] = useState<string | null>(null);
   const [description, setDescription] = useState("");
   const [categories, setCategories] = useState<string[]>([]);
   const [tags, setTags] = useState<string[]>([]);
@@ -596,6 +599,7 @@ export default function WritePage() {
           saveDraftsToStorage(updatedDrafts);
         }
         setAutoSaveTime(null);
+        setSavedFilePath(data.filePath);
         setResult({ success: true, message: `저장 완료: ${data.filePath}` });
       } else {
         setResult({ success: false, message: data.error });
@@ -995,6 +999,21 @@ export default function WritePage() {
           />
         </div>
       )}
+
+      {/* 워크벤치 AI — 저장 전에도 지금 쓰는 내용으로 부른다. 번역은 저장한 뒤에 된다. */}
+      <WorkbenchPanel
+        collection={collection}
+        filePath={savedFilePath === `content/${collection}/${slug}.mdx` ? savedFilePath : null}
+        slug={slug}
+        frontmatter={{ title, description, categories, tags, image: thumbnail }}
+        body={content}
+        onApplyMetadata={(patch) => {
+          if (patch.description !== undefined) setDescription(patch.description);
+          if (patch.categories) setCategories(patch.categories);
+          if (patch.tags) setTags(patch.tags);
+        }}
+        onThumbnailSaved={setThumbnail}
+      />
 
       {/* Editor + Preview */}
       <div
