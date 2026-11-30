@@ -1,0 +1,313 @@
+---
+title: "How Kafka Replication Works: ISR, High Watermark, and acks"
+date: "Mon Nov 30 2026 00:00:00 GMT+0000 (Coordinated Universal Time)"
+description: 
+categories: []
+tags: []
+lang: en
+---
+
+Kafka provides partition replication so that data can be retained and the service can continue running even if a broker fails.
+
+ > Replication: placing replicas of each topic partition on other brokers
+ > Replication factor: the total number of replicas maintained for each partition
+
+- The replication factor cannot be greater than the number of brokers
+- As replication increases, so do the resources required to replicate across nodes and disk usage
+- Usually set to 3 unless there is a specific reason to choose otherwise
+
+## Leader/Follower Partition
+
+Each partition has one leader replica.
+If the replication factor is 2 or greater, the remaining replicas act as followers.
+
+```
+replication.factor = 1
+
+orders-0
+└── Leader
+```
+
+```
+replication.factor = 3
+
+orders-0
+├── Leader
+├── Follower A
+└── Follower B
+```
+
+- Producers write messages to the leader, and consumers receive messages from the leader by default
+- If the broker hosting the leader partition goes down, another follower partition is elected as the leader
+
+### How Leaders and Followers Replicate
+
+Replication proceeds in the `leader -> follower` direction.
+
+- The leader does not push data to followers first
+	- Instead, followers send Fetch requests to the leader, which returns the data: a **Pull** model
+
+![image](https://assets.youngsu5582.today/obsidian/2026/11/27/947f3c1d061da7b287f028aca1952fc5.png)
+
+#### Asynchronous Replication
+
+Even when a message has been written to the leader, it may not yet exist on every follower.
+
+```
+Leader       [100, 101, 102]
+Follower A   [100, 101]
+Follower B   [100, 101]
+```
+
+- When the leader receives a request, it returns the requested message
+- The ends of the leader's and followers' logs may temporarily differ
+
+#### Detecting Follower Replication Progress
+
+When sending a Fetch request, a follower also sends the offset it will fetch next.
+
+```
+Follower A → Leader: "Send me messages starting from offset 100"
+
+Leader → Follower A: Sends message 100
+
+Follower A: Writes message 100 to its own log
+
+Follower A → Leader: "Send me messages starting from offset 101"
+```
+
+When the leader sees that the follower is requesting messages starting from `101`, it knows that the follower has replicated up to message 100.
+
+> It feels like this works according to a carefully designed specification.
+
+> The leader uses the replication progress it tracks for each follower to manage replication and the High Watermark, among other things.
+
+### ISR
+
+In-Sync Replicas: the set of replicas considered to be sufficiently caught up with the leader.
+-> Managing partitions through the ISR improves replication reliability.
+
+Because replication between the leader and followers is asynchronous, consistency between the two partitions may temporarily be lost.
+-> This does **not** mean that the leader and its replicas have identical data at every moment.
+
+- Only members of the ISR are eligible to become the leader
+	- In exceptional cases, a replica outside the ISR can be elected (unclean leader election)
+- The leader is also included in the ISR
+- The leader in the ISR checks whether followers are periodically fetching data
+
+#### Conditions for Removal from the ISR
+
+A follower is removed from the ISR if it remains in either of the following states longer than `replica.lag.time.max.ms`.
+
+- It does not send Fetch requests
+- It sends Fetch requests but fails to catch up to the end of the leader's log within a certain period
+
+The replica itself is not deleted. It can rejoin the ISR once it catches up with the leader again and meets the requirements.
+
+## High Watermark
+
+A boundary that prevents consumers from reading messages in advance if those messages could be lost in the event of a failure.
+
+### Why Is It Needed?
+
+Without a read boundary such as the High Watermark, a consumer could read and process a message before it has been replicated sufficiently, even though that message could be lost if a failure occurs.
+
+```
+① Producer sends message 102
+
+② Leader writes message 102
+
+③ Consumer reads and processes message 102
+
+④ Leader fails before replication
+
+⑤ Follower A is elected as the new Leader
+```
+
+The consumer has already processed message 102, but the message does not exist in the new leader's log.
+-> The application's processing and the log stored in Kafka can become inconsistent.
+=> Kafka tracks the range confirmed as replicated so consumers cannot read such messages prematurely.
+
+### What Is the High Watermark?
+
+The boundary offset marking the end of the replicated and committed log for a partition.
+
+```
+Leader log:
+
+[100] [101] | [102]
+             ↑
+           HW = 102
+```
+
+- If `HW=102`, message 102 itself is not yet readable
+
+#### Advancing the High Watermark
+
+```
+Leader       [100, 101, 102]
+Follower A   [100, 101]
+Follower B   [100, 101]
+
+HW = 102
+```
+
+```
+Leader       [100, 101, 102]
+Follower A   [100, 101, 102]
+Follower B   [100, 101]
+
+HW = 102
+```
+
+->
+
+```
+Leader       [100, 101, 102]
+Follower A   [100, 101, 102]
+Follower B   [100, 101, 102]
+
+HW = 103
+```
+
+The leader advances the HW after confirming the followers' replication progress.
+
+#### Does It Prevent Message Loss?
+
+```
+Leader       [100, 101, 102]  ← failure
+Follower A   [100, 101]
+Follower B   [100, 101]
+
+HW = 102
+```
+
+What if Follower A becomes the leader?
+-> Message 102 will not exist on the new leader.
+
+The High Watermark does not prevent message loss. It is a boundary that prevents consumers from processing log entries that could disappear.
+
+## ACKS
+
+When a producer sends a message, the `acks` setting determines what level of acknowledgment it waits for.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/11/30/b7f4416b48c1a4b664e44d872f587c4d.png)
+
+### acks=0
+
+The producer does not wait for a response from the broker.
+
+```
+Producer ── Send message ──→ Broker
+
+Producer does not wait for a response from the Broker
+```
+
+- There is no confirmation that the broker successfully wrote the message
+- The message may be lost during transmission or broker processing
+- Because the producer does not wait for a broker response, the response time is short (less time is spent waiting for an acknowledgment)
+
+Completion of the send operation does not mean that the broker has written the message.
+
+### acks=1
+
+The partition's leader sends a success response to the producer once it has written the message to its log.
+
+```
+Producer → Leader: Send message
+              ↓
+          Leader writes
+              ↓
+Producer ← Leader: Success response
+```
+
+```
+① Leader writes the message
+
+② Producer receives a success response
+
+③ Leader fails before the follower replicates the message
+
+④ The message is missing from the new leader
+```
+
+A message can still be lost even after a success response is received.
+
+> Even when a message is sent with `acks=1`, it cannot be read immediately.
+> The message must be within the readable range before the High Watermark.
+
+### acks=all
+
+The producer receives a success response only after the message has been replicated to all replicas in the current ISR.
+
+```
+① Write 102 to the Leader
+
+② Followers in the current ISR replicate 102
+
+③ Leader confirms replication progress
+
+④ HW advances to 103
+
+⑤ A success response can be sent to the Producer
+   102 is now within the range readable by the Consumer
+```
+
+#### min.insync.replicas
+
+The minimum ISR size required for a write to succeed when the producer is configured with `acks=all`.
+
+- If the ISR contains 5 replicas and `min.insync.replicas` is 3, the producer still waits for all 5 replicas, even if 3 or more have already succeeded
+- Even if one ISR member goes down, the `min.insync.replicas` requirement is still met
+- If the requirement is not met, success with `acks=all` cannot be guaranteed, so an error occurs
+
+- Configuration
+	- `replication.factor=5`
+	- `min.insync.replicas=3`
+	- `acks=all`
+
+```
+Current ISR = {Leader, A, B, C, D}
+```
+
+```
+Leader   Write complete
+A        Replication complete
+B        Replication complete
+C        Waiting to replicate
+D        Waiting to replicate
+```
+
+-> Even though the message has been written to 3 replicas, the producer waits because C and D are still in the ISR.
+
+```
+Current ISR size = 4
+min.insync.replicas = 3
+
+4 ≥ 3
+→ Minimum ISR requirement met
+```
+
+If the ISR shrinks from 5 replicas to 4, an ISR size of 4 still meets the minimum requirement of 3.
+
+> What's the difference between `replication.factor` and `min.insync.replicas`?
+> `replication.factor` determines how many replicas to create,
+> while `min.insync.replicas` determines the minimum number of replicas that must remain in the ISR for writes to be accepted.
+
+If Replication Factor = 3 and min insync = 2:
+
+- Under normal conditions: success is returned after all 3 replicas have replicated the message
+- One broker fails: success is returned after the remaining 2 replicas have replicated the message; the failed broker catches up after recovery, restoring the count to 3
+- Two brokers fail: writes are rejected (`min.insync` is not met, resulting in `NotEnoughReplicas`)
+
+---
+
+### Summary
+
+- Kafka prepares for broker failures through partition replication
+- Each partition has a leader, and when the replication factor is 2 or greater, it also has follower replicas
+	- Followers replicate messages by sending Fetch requests to the leader
+	- Replication is asynchronous, so a message written to the leader may not yet exist on the followers
+	- Replicas that are sufficiently caught up with the leader are managed as the ISR
+- Producers use `acks` to determine when they receive a successful write response
+- The leader partition uses the `High Watermark` to determine how far consumers can read
