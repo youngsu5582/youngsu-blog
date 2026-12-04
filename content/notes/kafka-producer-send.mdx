@@ -1,14 +1,18 @@
 ---
 title: KafkaProducer - send
 date: "2026-12-03T00:00:00.000Z"
-categories: []
-tags: []
+categories:
+  - Kafka
+tags:
+  - kafka
+  - producer
+  - send
 author: 이영수
 lang: ko
 draft: false
 toc: true
 comments: true
-description: 
+description: Kafka Producer의 `send()`가 메시지를 내부 버퍼와 파티션별 배치에 적재한 뒤 Future를 반환하고, Sender가 브로커로 전송하는 과정을 설명합니다. 파티션 결정, 배치 전송 조건인 `batch.size`와 `linger.ms`, 호출을 지연시킬 수 있는 `max.block.ms`의 의미도 살펴봅니다.
 ---
 
 > 이 내용은 [KafkaProducer Client Internals](https://d2.naver.com/helloworld/6560422) 와 GPT 와 함께 정리한 내용입니다.

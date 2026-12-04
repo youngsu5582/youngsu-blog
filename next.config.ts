@@ -48,6 +48,8 @@ const nextConfig: NextConfig = {
       { source: "/posts/good-code-throws-exception", destination: "/notes/good-code-throws-exception", permanent: true },
       { source: "/posts/cloudfront", destination: "/notes/cloudfront", permanent: true },
       { source: "/posts/optimistic-lock-retry", destination: "/notes/optimistic-lock-retry", permanent: true },
+      { source: "/posts/kafka-producer-send", destination: "/notes/kafka-producer-send", permanent: true },
+      { source: "/posts/kafka-producer-send-en", destination: "/notes/kafka-producer-send-en", permanent: true },
       { source: `/articles/tags/${encodeURIComponent("클린코드")}`, destination: tagPath("클린코드"), permanent: true },
       { source: "/tags/batch-insert", destination: tagPath("Batch Insert"), permanent: true },
       { source: `/tags/${encodeURIComponent("쉘-스크립트")}`, destination: tagPath("쉘 스크립트"), permanent: true },
