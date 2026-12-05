@@ -16,7 +16,7 @@ export default function NotesPage() {
   const notes = getNotesForDisplay();
   const tags = getAllNoteTags();
 
-  const serialized = notes.map((note: Note) => ({
+  const serializedBase = notes.map((note: Note) => ({
     slug: getUrlSlug(note.slug),
     title: note.title || getUrlSlug(note.slug),
     date: note.date,
@@ -25,9 +25,15 @@ export default function NotesPage() {
     body: note.body,
     readingTime: note.metadata.readingTime,
     references: (note as any).references || [],
+  }));
+  const serialized = serializedBase.map((note, index) => ({
+    ...note,
     translations: Object.fromEntries(
-      Object.entries(getNoteTranslationGroup(note)?.translations ?? {}).map(
-        ([lang, translation]) => [lang, getUrlSlug(translation!.slug)],
+      Object.entries(getNoteTranslationGroup(notes[index])?.translations ?? {}).map(
+        ([lang, translation]) => [
+          lang,
+          serializedBase.find((candidate) => candidate.slug === getUrlSlug(translation!.slug)),
+        ],
       ),
     ),
   }));
