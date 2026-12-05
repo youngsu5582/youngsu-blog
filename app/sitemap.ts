@@ -2,7 +2,7 @@ import type { MetadataRoute } from "next";
 import {
   getAllPosts,
   getAllArticles,
-  getAllNotes,
+  getPublishedNotes,
   getAllLibraryItems,
   getAllCategories,
   getAllSeries,
@@ -45,7 +45,7 @@ function latestDateForContent(content: Array<Post | Article | Note | LibraryItem
 export default function sitemap(): MetadataRoute.Sitemap {
   const posts = getAllPosts();
   const articles = getAllArticles();
-  const notes = getAllNotes();
+  const notes = getPublishedNotes();
   const libraryItems = getAllLibraryItems();
   const categories = getAllCategories();
   const series = getAllSeries();

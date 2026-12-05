@@ -1,4 +1,11 @@
-import { getAllPosts, getAllArticles, getAllLibraryItems, getAllNotes, type Note } from "@/lib/content";
+import {
+  getAllPosts,
+  getAllArticles,
+  getAllLibraryItems,
+  getNotesForDisplay,
+  getNoteTranslationGroup,
+  type Note,
+} from "@/lib/content";
 
 export interface SearchItem {
   title: string;
@@ -8,6 +15,7 @@ export interface SearchItem {
   categories: string[];
   type: "post" | "article" | "library" | "note";
   lang?: string;
+  searchText?: string;
 }
 
 export type SearchTypeFilter = SearchItem["type"] | "all";
@@ -35,6 +43,7 @@ export function matchesSearchQuery(item: SearchItem, query: string) {
     item.description,
     item.type,
     item.lang,
+    item.searchText,
     ...item.tags,
     ...item.categories,
   ]
@@ -83,7 +92,7 @@ export function buildSearchIndex(): SearchItem[] {
   const posts = getAllPosts();
   const articles = getAllArticles();
   const libraryItems = getAllLibraryItems();
-  const notes = getAllNotes();
+  const notes = getNotesForDisplay();
 
   const postItems: SearchItem[] = posts.map((post) => ({
     title: post.title,
@@ -120,6 +129,10 @@ export function buildSearchIndex(): SearchItem[] {
     tags: note.tags || [],
     categories: [],
     type: "note" as const,
+    searchText: Object.values(getNoteTranslationGroup(note)?.translations ?? {})
+      .map((translation) => translation?.title)
+      .filter(Boolean)
+      .join(" "),
   }));
 
   return [...postItems, ...articleItems, ...libraryItemsSearchable, ...noteItems];

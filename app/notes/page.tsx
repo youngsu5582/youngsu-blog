@@ -1,4 +1,10 @@
-import { getAllNotes, getAllNoteTags, getUrlSlug, type Note } from "@/lib/content";
+import {
+  getNotesForDisplay,
+  getAllNoteTags,
+  getUrlSlug,
+  getNoteTranslationGroup,
+  type Note,
+} from "@/lib/content";
 import { NotesView } from "@/components/notes/notes-view";
 
 export const metadata = {
@@ -7,7 +13,7 @@ export const metadata = {
 };
 
 export default function NotesPage() {
-  const notes = getAllNotes();
+  const notes = getNotesForDisplay();
   const tags = getAllNoteTags();
 
   const serialized = notes.map((note: Note) => ({
@@ -19,6 +25,11 @@ export default function NotesPage() {
     body: note.body,
     readingTime: note.metadata.readingTime,
     references: (note as any).references || [],
+    translations: Object.fromEntries(
+      Object.entries(getNoteTranslationGroup(note)?.translations ?? {}).map(
+        ([lang, translation]) => [lang, getUrlSlug(translation!.slug)],
+      ),
+    ),
   }));
 
   return (

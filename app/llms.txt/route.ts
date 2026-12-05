@@ -1,6 +1,6 @@
 import {
   getAllArticles,
-  getAllNotes,
+  getNotesForDisplay,
   getAllPosts,
   getAllSeries,
   getUrlSlug,
@@ -17,7 +17,7 @@ function line(title: string, url: string, description?: string) {
 export function GET() {
   const posts = getAllPosts().slice(0, 12);
   const articles = getAllArticles().slice(0, 8);
-  const notes = getAllNotes().slice(0, 8);
+  const notes = getNotesForDisplay().slice(0, 8);
   const series = getAllSeries().slice(0, 8);
 
   const body = `# ${siteConfig.name}

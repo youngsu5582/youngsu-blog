@@ -2,7 +2,7 @@ import {
   getAllArticles,
   getAllCategories,
   getAllLibraryItems,
-  getAllNotes,
+  getNotesForDisplay,
   getAllPosts,
   getAllSeries,
   getAllTags,
@@ -21,7 +21,7 @@ function itemLine(title: string, url: string, description?: string, extra?: stri
 export function GET() {
   const posts = getAllPosts();
   const articles = getAllArticles();
-  const notes = getAllNotes();
+  const notes = getNotesForDisplay();
   const libraryItems = getAllLibraryItems();
   const series = getAllSeries();
   const categories = getAllCategories();
