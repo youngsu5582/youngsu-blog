@@ -1,5 +1,11 @@
 import { notFound } from "next/navigation";
-import { getAllNotes, getNoteBySlug, getUrlSlug, type Note } from "@/lib/content";
+import {
+  getPublishedNotes,
+  getNoteBySlug,
+  getNoteTranslationGroup,
+  getUrlSlug,
+  type Note,
+} from "@/lib/content";
 import { MDXContent } from "@/components/mdx/mdx-content";
 import { ScrollToTop } from "@/components/common/scroll-to-top";
 import { Breadcrumbs } from "@/components/common/breadcrumbs";
@@ -14,7 +20,7 @@ interface NotePageProps {
 }
 
 export async function generateStaticParams() {
-  const notes = getAllNotes();
+  const notes = getPublishedNotes();
   return notes.map((note: Note) => ({
     slug: getUrlSlug(note.slug),
   }));
@@ -45,12 +51,23 @@ export async function generateMetadata({ params }: NotePageProps): Promise<Metad
   const title = note.title || slug;
   const description = noteDescription(note, title);
   const url = `${siteConfig.url}/notes/${slug}`;
+  const translations = getNoteTranslationGroup(note)?.translations;
 
   return {
     title,
     description,
     alternates: {
       canonical: `/notes/${slug}`,
+      ...(translations
+        ? {
+            languages: Object.fromEntries(
+              Object.entries(translations).map(([lang, translation]) => [
+                lang,
+                `/notes/${getUrlSlug(translation!.slug)}`,
+              ]),
+            ),
+          }
+        : {}),
     },
     openGraph: {
       title,
@@ -79,6 +96,7 @@ export default async function NotePage({ params }: NotePageProps) {
   const title = note.title || slug;
   const description = noteDescription(note, title);
   const references = note.references || [];
+  const translations = getNoteTranslationGroup(note)?.translations;
   const noteUrl = `${siteConfig.url}/notes/${slug}`;
   const articleSchema = generateArticleSchema({
     title,
@@ -86,7 +104,7 @@ export default async function NotePage({ params }: NotePageProps) {
     datePublished: note.date,
     author: siteConfig.author.name,
     url: noteUrl,
-    inLanguage: "ko",
+    inLanguage: note.lang || "ko",
     keywords: note.tags,
     articleSection: note.categories,
     wordCount: calcWordCount(note.body),
@@ -133,6 +151,22 @@ export default async function NotePage({ params }: NotePageProps) {
             )}
           </div>
         </header>
+
+        {translations && Object.keys(translations).length > 1 && (
+          <nav aria-label="노트 언어" className="mb-6 flex gap-1.5 text-xs">
+            {(["ko", "en"] as const).map((lang) =>
+              translations[lang] ? (
+                <Link
+                  key={lang}
+                  href={`/notes/${getUrlSlug(translations[lang]!.slug)}`}
+                  className="rounded border border-border px-2 py-1 text-muted-foreground hover:text-primary"
+                >
+                  {lang.toUpperCase()}
+                </Link>
+              ) : null,
+            )}
+          </nav>
+        )}
 
         <div className="prose prose-neutral dark:prose-invert max-w-none prose-headings:scroll-mt-20 prose-a:text-primary prose-a:no-underline hover:prose-a:underline prose-p:leading-relaxed prose-pre:max-w-full prose-pre:overflow-x-auto">
           <MDXContent code={note.body} />

@@ -1,4 +1,4 @@
-import { getAllPosts, getAllArticles, getAllNotes } from "@/lib/content";
+import { getAllPosts, getAllArticles, getNotesForDisplay } from "@/lib/content";
 import Link from "next/link";
 import { ChevronRight, FolderOpen } from "lucide-react";
 import { LangToggle } from "@/components/common/lang-toggle";
@@ -34,9 +34,7 @@ function buildCategoryTree(posts: Array<{ categories: string[] }>) {
     }
   });
 
-  return new Map(
-    [...tree.entries()].sort((a, b) => b[1].count - a[1].count)
-  );
+  return new Map([...tree.entries()].sort((a, b) => b[1].count - a[1].count));
 }
 
 interface CategoriesPageProps {
@@ -46,7 +44,8 @@ interface CategoriesPageProps {
 export async function generateMetadata({ searchParams }: CategoriesPageProps): Promise<Metadata> {
   const params = await searchParams;
   const lang = params.lang === "en" ? "en" : "ko";
-  const canonical = lang === "en" ? `${siteConfig.url}/categories?lang=en` : `${siteConfig.url}/categories`;
+  const canonical =
+    lang === "en" ? `${siteConfig.url}/categories?lang=en` : `${siteConfig.url}/categories`;
 
   return {
     title: lang === "en" ? "Categories" : "카테고리",
@@ -67,13 +66,10 @@ export default async function CategoriesPage({ searchParams }: CategoriesPagePro
 
   const posts = getAllPosts(lang);
   const articles = getAllArticles();
-  const notes = getAllNotes();
+  const notes = getNotesForDisplay(lang);
   const allContent = [...posts, ...articles, ...notes];
   const tree = buildCategoryTree(allContent);
-  const totalCategories = [...tree.values()].reduce(
-    (acc, node) => acc + 1 + node.children.size,
-    0
-  );
+  const totalCategories = [...tree.values()].reduce((acc, node) => acc + 1 + node.children.size, 0);
 
   return (
     <div className="space-y-8">
@@ -108,46 +104,46 @@ export default async function CategoriesPage({ searchParams }: CategoriesPagePro
               id={`category-${encodeURIComponent(parentName)}`}
               className="rounded-lg border border-border/60 overflow-hidden scroll-mt-20"
             >
-            <Link
-              href={`/categories/${encodeURIComponent(parentName)}?lang=${lang}`}
-              prefetch={false}
-              className="flex items-center justify-between px-5 py-3.5 bg-card hover:bg-primary/5 dark:hover:bg-primary/8 transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <FolderOpen className="h-4 w-4 text-primary" />
-                <span className="font-medium group-hover:text-primary transition-colors">
-                  {parentName}
+              <Link
+                href={`/categories/${encodeURIComponent(parentName)}?lang=${lang}`}
+                prefetch={false}
+                className="flex items-center justify-between px-5 py-3.5 bg-card hover:bg-primary/5 dark:hover:bg-primary/8 transition-colors group"
+              >
+                <div className="flex items-center gap-3">
+                  <FolderOpen className="h-4 w-4 text-primary" />
+                  <span className="font-medium group-hover:text-primary transition-colors">
+                    {parentName}
+                  </span>
+                </div>
+                <span className="text-xs text-muted-foreground bg-muted px-2.5 py-0.5 rounded-full">
+                  {node.count}
                 </span>
-              </div>
-              <span className="text-xs text-muted-foreground bg-muted px-2.5 py-0.5 rounded-full">
-                {node.count}
-              </span>
-            </Link>
+              </Link>
 
-            {node.children.size > 0 && (
-              <div className="border-t border-border/40">
-                {[...node.children.entries()]
-                  .sort((a, b) => b[1].count - a[1].count)
-                  .map(([childName, childNode]) => (
-                    <Link
-                      key={childName}
-                      href={`/categories/${encodeURIComponent(childName)}?lang=${lang}&parent=${encodeURIComponent(parentName)}`}
-                      prefetch={false}
-                      className="flex items-center justify-between px-5 py-2.5 pl-12 hover:bg-primary/4 dark:hover:bg-primary/6 transition-colors group border-b border-border/20 last:border-b-0"
-                    >
-                      <div className="flex items-center gap-2">
-                        <ChevronRight className="h-3 w-3 text-muted-foreground/40" />
-                        <span className="text-sm text-muted-foreground group-hover:text-primary transition-colors">
-                          {childName}
+              {node.children.size > 0 && (
+                <div className="border-t border-border/40">
+                  {[...node.children.entries()]
+                    .sort((a, b) => b[1].count - a[1].count)
+                    .map(([childName, childNode]) => (
+                      <Link
+                        key={childName}
+                        href={`/categories/${encodeURIComponent(childName)}?lang=${lang}&parent=${encodeURIComponent(parentName)}`}
+                        prefetch={false}
+                        className="flex items-center justify-between px-5 py-2.5 pl-12 hover:bg-primary/4 dark:hover:bg-primary/6 transition-colors group border-b border-border/20 last:border-b-0"
+                      >
+                        <div className="flex items-center gap-2">
+                          <ChevronRight className="h-3 w-3 text-muted-foreground/40" />
+                          <span className="text-sm text-muted-foreground group-hover:text-primary transition-colors">
+                            {childName}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-muted-foreground/60">
+                          {childNode.count}
                         </span>
-                      </div>
-                      <span className="text-[11px] text-muted-foreground/60">
-                        {childNode.count}
-                      </span>
-                    </Link>
-                  ))}
-              </div>
-            )}
+                      </Link>
+                    ))}
+                </div>
+              )}
             </div>
           </FadeOnScroll>
         ))}

@@ -1,8 +1,15 @@
 import { posts, articles, library, type Post, type Article, type LibraryItem } from "#site/content";
 // @ts-expect-error — Turbopack cache issue with new collection
 import { notes, type Note } from "#site/content";
+import {
+  getNoteForLanguage,
+  getNoteTranslationGroups,
+  type NoteLanguage,
+  type NoteTranslationGroup,
+} from "@/lib/note-translations";
 
 export type { Post, Article, LibraryItem, Note };
+export type { NoteLanguage, NoteTranslationGroup } from "@/lib/note-translations";
 
 /** 읽기 시간 계산 — 컴파일된 MDX body에서 한글 문자 수 기반 추정 */
 export function calcReadingTimeFromBody(body: string): number {
@@ -59,7 +66,7 @@ export function getContentByTag(tag: string, lang?: "ko" | "en") {
   const canonicalTag = getCanonicalTagName(tag) ?? tag;
   const postResults = getPostsByTag(canonicalTag, lang);
   const articleResults = getAllArticles().filter((a: Article) => a.tags.includes(canonicalTag));
-  const noteResults = getAllNotes().filter((n: Note) => n.tags.includes(canonicalTag));
+  const noteResults = getNotesForDisplay(lang).filter((n: Note) => n.tags.includes(canonicalTag));
   return { posts: postResults, articles: articleResults, notes: noteResults };
 }
 
@@ -67,7 +74,7 @@ export function getContentByTag(tag: string, lang?: "ko" | "en") {
 export function getContentByCategory(category: string, lang?: "ko" | "en") {
   const postResults = getPostsByCategory(category, lang);
   const articleResults = getAllArticles().filter((a: Article) => a.categories.includes(category));
-  const noteResults = getAllNotes().filter((n: Note) => n.categories.includes(category));
+  const noteResults = getNotesForDisplay(lang).filter((n: Note) => n.categories.includes(category));
   return { posts: postResults, articles: articleResults, notes: noteResults };
 }
 
@@ -119,14 +126,16 @@ export interface SeriesSummary {
 }
 
 export function getSeriesSlug(series: string) {
-  return series
-    .trim()
-    .toLowerCase()
-    // NFKD decomposes Hangul syllables into Jamo, which the slug character
-    // class below cannot retain. NFKC keeps Korean names usable as URL slugs.
-    .normalize("NFKC")
-    .replace(/[^a-z0-9가-힣]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  return (
+    series
+      .trim()
+      .toLowerCase()
+      // NFKD decomposes Hangul syllables into Jamo, which the slug character
+      // class below cannot retain. NFKC keeps Korean names usable as URL slugs.
+      .normalize("NFKC")
+      .replace(/[^a-z0-9가-힣]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+  );
 }
 
 export function getAllSeries(lang?: "ko" | "en"): SeriesSummary[] {
@@ -183,7 +192,7 @@ export function getAllCategories(lang?: "ko" | "en") {
     });
   });
   // Notes
-  getAllNotes().forEach((note: Note) => {
+  getNotesForDisplay(lang).forEach((note: Note) => {
     note.categories.forEach((cat: string) => {
       categories.set(cat, (categories.get(cat) || 0) + 1);
     });
@@ -208,7 +217,7 @@ export function getAllTags(lang?: "ko" | "en") {
     });
   });
   // Notes
-  getAllNotes().forEach((note: Note) => {
+  getNotesForDisplay(lang).forEach((note: Note) => {
     note.tags.forEach((tag: string) => {
       tags.set(tag, (tags.get(tag) || 0) + 1);
     });
@@ -266,13 +275,30 @@ export function getAllNotes() {
   });
 }
 
+export function getNoteTranslationGroup(note: Note): NoteTranslationGroup<Note> | undefined {
+  return getNoteTranslationGroups(getPublishedNotes()).find((group) =>
+    Object.values(group.translations).some((translation) => translation?.slug === note.slug),
+  );
+}
+
+/** One representative per note translation group, optionally for a language. */
+export function getNotesForDisplay(lang?: NoteLanguage): Note[] {
+  return getNoteTranslationGroups(getPublishedNotes())
+    .filter((group) => !lang || group.translations[lang])
+    .map((group) => (lang ? getNoteForLanguage(group, lang) : group.note)) as Note[];
+}
+
+export function getPublishedNotes() {
+  return getAllNotes().filter((note: Note) => !note.draft);
+}
+
 export function getNoteBySlug(slug: string) {
-  return notes.find((n: Note) => n.slug === slug || n.slug === `notes/${slug}`);
+  return getPublishedNotes().find((n: Note) => n.slug === slug || n.slug === `notes/${slug}`);
 }
 
 export function getAllNoteTags() {
   const tags = new Map<string, number>();
-  getAllNotes().forEach((note: Note) => {
+  getNotesForDisplay().forEach((note: Note) => {
     note.tags.forEach((tag: string) => {
       tags.set(tag, (tags.get(tag) || 0) + 1);
     });

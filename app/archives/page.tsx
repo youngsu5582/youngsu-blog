@@ -1,4 +1,10 @@
-import { getAllPosts, getAllArticles, getAllNotes, getUrlSlug, type Note } from "@/lib/content";
+import {
+  getAllPosts,
+  getAllArticles,
+  getNotesForDisplay,
+  getUrlSlug,
+  type Note,
+} from "@/lib/content";
 import Link from "next/link";
 
 export const metadata = {
@@ -16,7 +22,7 @@ interface TimelineItem {
 export default function ArchivesPage() {
   const posts = getAllPosts("ko");
   const articles = getAllArticles();
-  const notes = getAllNotes();
+  const notes = getNotesForDisplay();
 
   const allItems: TimelineItem[] = [
     ...posts.map((p) => ({
@@ -52,9 +58,7 @@ export default function ArchivesPage() {
     <div className="space-y-10">
       <div>
         <h1 className="text-3xl font-bold tracking-tight theme-heading">Archives</h1>
-        <p className="text-muted-foreground mt-3 text-sm">
-          총 {allItems.length}개의 글
-        </p>
+        <p className="text-muted-foreground mt-3 text-sm">총 {allItems.length}개의 글</p>
       </div>
 
       <div className="space-y-12">
@@ -81,8 +85,8 @@ export default function ArchivesPage() {
                     item.type === "article"
                       ? `/articles/${item.slug}`
                       : item.type === "note"
-                      ? `/notes`
-                      : `/posts/${item.slug}`;
+                        ? `/notes`
+                        : `/posts/${item.slug}`;
 
                   return (
                     <div
@@ -103,11 +107,15 @@ export default function ArchivesPage() {
                           item.type === "article"
                             ? "bg-emerald-500/8 text-emerald-600 dark:text-emerald-400 border border-emerald-500/15"
                             : item.type === "note"
-                            ? "bg-violet-500/8 text-violet-600 dark:text-violet-400 border border-violet-500/15"
-                            : "theme-tag"
+                              ? "bg-violet-500/8 text-violet-600 dark:text-violet-400 border border-violet-500/15"
+                              : "theme-tag"
                         }`}
                       >
-                        {item.type === "article" ? "Article" : item.type === "note" ? "Note" : "Post"}
+                        {item.type === "article"
+                          ? "Article"
+                          : item.type === "note"
+                            ? "Note"
+                            : "Post"}
                       </span>
 
                       {/* Title */}

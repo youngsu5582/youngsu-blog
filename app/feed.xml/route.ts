@@ -1,4 +1,12 @@
-import { getAllPosts, getAllArticles, getAllNotes, getUrlSlug, type Post, type Article, type Note } from "@/lib/content";
+import {
+  getAllPosts,
+  getAllArticles,
+  getNotesForDisplay,
+  getUrlSlug,
+  type Post,
+  type Article,
+  type Note,
+} from "@/lib/content";
 import { siteConfig } from "@/config/site";
 
 // RSS 리더는 상대 경로를 해석할 기준이 없으므로 절대 URL로 변환
@@ -12,7 +20,7 @@ export async function GET() {
   // 한국어 콘텐츠 수집
   const posts = getAllPosts("ko");
   const articles = getAllArticles();
-  const notes = getAllNotes();
+  const notes = getNotesForDisplay("ko");
 
   // 모든 콘텐츠를 통합하여 날짜순 정렬
   const allContent = [
@@ -44,7 +52,9 @@ export async function GET() {
     .sort((a, b) => b.date.getTime() - a.date.getTime())
     .slice(0, 20);
 
-  const items = allContent.map((item) => `
+  const items = allContent
+    .map(
+      (item) => `
     <item>
       <title><![CDATA[${item.title}]]></title>
       <link>${siteConfig.url}/${item.type}/${getUrlSlug(item.slug)}</link>
@@ -53,7 +63,9 @@ export async function GET() {
       <pubDate>${item.date.toUTCString()}</pubDate>
       <guid isPermaLink="true">${siteConfig.url}/${item.type}/${getUrlSlug(item.slug)}</guid>
     </item>
-  `).join("");
+  `,
+    )
+    .join("");
 
   const feed = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
