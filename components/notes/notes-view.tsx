@@ -29,7 +29,13 @@ interface NoteData {
   body: string;
   readingTime: number;
   references?: Reference[];
-  translations?: Partial<Record<"ko" | "en", string>>;
+  translations?: Partial<Record<"ko" | "en", Omit<NoteData, "translations">>>;
+}
+
+type NoteLanguage = "ko" | "en";
+
+function displayedNote(note: NoteData, language?: NoteLanguage) {
+  return (language && note.translations?.[language]) || note;
 }
 
 interface TagInfo {
@@ -60,19 +66,35 @@ function ReferenceLinks({ references }: { references?: Reference[] }) {
   );
 }
 
-function TranslationLinks({ translations }: { translations?: NoteData["translations"] }) {
+function TranslationLinks({
+  translations,
+  selectedLanguage,
+  onSelect,
+}: {
+  translations?: NoteData["translations"];
+  selectedLanguage?: NoteLanguage;
+  onSelect: (language: NoteLanguage) => void;
+}) {
   if (!translations || Object.keys(translations).length < 2) return null;
   return (
-    <div className="flex gap-1.5 mb-3 text-xs">
+    <div aria-label="노트 언어" className="flex gap-1.5 mb-3 text-xs">
       {(["ko", "en"] as const).map((lang) =>
         translations[lang] ? (
-          <Link
+          <button
             key={lang}
-            href={`/notes/${translations[lang]}`}
-            className="rounded border border-border px-2 py-1 text-muted-foreground hover:text-primary"
+            type="button"
+            aria-label={lang === "en" ? "English" : "한국어"}
+            aria-pressed={
+              Boolean(
+                (selectedLanguage && translations[selectedLanguage]) ||
+                (!selectedLanguage && translations.ko),
+              ) && (selectedLanguage ?? "ko") === lang
+            }
+            onClick={() => onSelect(lang)}
+            className="rounded border border-border px-2 py-1 text-muted-foreground hover:text-primary aria-[pressed=true]:text-primary"
           >
             {lang.toUpperCase()}
-          </Link>
+          </button>
         ) : null,
       )}
     </div>
@@ -91,6 +113,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
+  const [selectedLanguage, setSelectedLanguage] = useState<Record<string, NoteLanguage>>({});
 
   // 카테고리 집계
   const categoryList = useMemo(() => {
@@ -104,6 +127,9 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
       const matchSearch =
         !search ||
         note.title.toLowerCase().includes(search.toLowerCase()) ||
+        Object.values(note.translations ?? {}).some((translation) =>
+          translation?.title.toLowerCase().includes(search.toLowerCase()),
+        ) ||
         note.tags.some((t) => t.toLowerCase().includes(search.toLowerCase())) ||
         note.categories.some((c) => c.toLowerCase().includes(search.toLowerCase()));
       const matchTag = !selectedTag || note.tags.includes(selectedTag);
@@ -142,6 +168,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                   ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground hover:text-foreground"
               }`}
+              aria-label={label}
               title={label}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -209,13 +236,15 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
       ) : view === "list" ? (
         /* Memo list view */
         <div className="space-y-1">
-          {filtered.map((note, index) => {
-            const isExpanded = expandedSlug === note.slug;
+          {filtered.map((source, index) => {
+            const note = displayedNote(source, selectedLanguage[source.slug]);
+            const isExpanded = expandedSlug === source.slug;
             return (
-              <AnimateIn key={note.slug} delay={index * 100}>
+              <AnimateIn key={source.slug} delay={index * 100}>
                 <div className="rounded-lg border border-border/40 overflow-hidden">
                   <button
-                    onClick={() => setExpandedSlug(isExpanded ? null : note.slug)}
+                    aria-label={note.title}
+                    onClick={() => setExpandedSlug(isExpanded ? null : source.slug)}
                     className="w-full text-left flex items-start sm:items-center gap-3 px-4 py-3 hover:bg-muted/30 transition-colors"
                   >
                     {isExpanded ? (
@@ -255,20 +284,26 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                         ))}
                       </div>
                     </div>
-                    {isExpanded && (
+                  </button>
+                  {isExpanded && (
+                    <div className="px-4 pb-4 sm:pl-12 prose prose-sm prose-neutral dark:prose-invert max-w-none">
+                      <TranslationLinks
+                        translations={source.translations}
+                        selectedLanguage={selectedLanguage[source.slug]}
+                        onSelect={(language) =>
+                          setSelectedLanguage((current) => ({
+                            ...current,
+                            [source.slug]: language,
+                          }))
+                        }
+                      />
                       <Link
                         href={`/notes/${note.slug}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-muted-foreground/60 hover:text-primary hover:bg-primary/10 transition-colors flex-shrink-0"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-muted-foreground/60 hover:text-primary hover:bg-primary/10 transition-colors"
                       >
                         전체 보기
                         <Maximize2 className="h-3 w-3" />
                       </Link>
-                    )}
-                  </button>
-                  {isExpanded && (
-                    <div className="px-4 pb-4 sm:pl-12 prose prose-sm prose-neutral dark:prose-invert max-w-none">
-                      <TranslationLinks translations={note.translations} />
                       <MDXContent code={note.body} />
                       <ReferenceLinks references={note.references} />
                     </div>
@@ -281,12 +316,13 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
       ) : view === "card" ? (
         /* Card grid view */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {filtered.map((note, index) => {
-            const isExpanded = expandedSlug === note.slug;
+          {filtered.map((source, index) => {
+            const note = displayedNote(source, selectedLanguage[source.slug]);
+            const isExpanded = expandedSlug === source.slug;
             return (
               // 그리드 칸은 AnimateIn 이다 — 펼친 카드가 한 줄을 다 쓰도록 col-span 을 여기에 둔다
               <AnimateIn
-                key={note.slug}
+                key={source.slug}
                 delay={index * 100}
                 className={`min-w-0 ${isExpanded ? "col-span-full" : ""}`}
               >
@@ -296,7 +332,8 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                   }`}
                 >
                   <button
-                    onClick={() => setExpandedSlug(isExpanded ? null : note.slug)}
+                    aria-label={note.title}
+                    onClick={() => setExpandedSlug(isExpanded ? null : source.slug)}
                     className="w-full text-left p-4"
                   >
                     <div className="flex flex-wrap items-center gap-2 mb-2">
@@ -325,7 +362,16 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                   {/* 본문은 버튼 밖 — 버튼 안에 두면 긴 코드 줄만큼 카드가 늘어나 화면을 밀고, 복사 버튼이 버튼 안에 중첩된다 */}
                   {isExpanded && (
                     <div className="mx-4 mb-4 pt-3 border-t border-border/30">
-                      <TranslationLinks translations={note.translations} />
+                      <TranslationLinks
+                        translations={source.translations}
+                        selectedLanguage={selectedLanguage[source.slug]}
+                        onSelect={(language) =>
+                          setSelectedLanguage((current) => ({
+                            ...current,
+                            [source.slug]: language,
+                          }))
+                        }
+                      />
                       <Link
                         href={`/notes/${note.slug}`}
                         className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors mb-3"
@@ -335,6 +381,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                       </Link>
                       <div className="prose prose-sm prose-neutral dark:prose-invert max-w-none">
                         <MDXContent code={note.body} />
+                        <ReferenceLinks references={note.references} />
                       </div>
                     </div>
                   )}
@@ -346,14 +393,16 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
       ) : (
         /* Timeline view */
         <div className="border-l-2 border-border/50 ml-2 space-y-0">
-          {filtered.map((note, index) => {
-            const isExpanded = expandedSlug === note.slug;
+          {filtered.map((source, index) => {
+            const note = displayedNote(source, selectedLanguage[source.slug]);
+            const isExpanded = expandedSlug === source.slug;
             return (
-              <AnimateIn key={note.slug} delay={index * 100}>
+              <AnimateIn key={source.slug} delay={index * 100}>
                 <div className="relative pl-6 py-3">
                   <div className="absolute -left-[5px] top-4 h-2 w-2 rounded-full bg-primary/60" />
                   <button
-                    onClick={() => setExpandedSlug(isExpanded ? null : note.slug)}
+                    aria-label={note.title}
+                    onClick={() => setExpandedSlug(isExpanded ? null : source.slug)}
                     className="w-full text-left"
                   >
                     <p className="text-[11px] text-muted-foreground font-mono">
@@ -389,7 +438,16 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                   </button>
                   {isExpanded && (
                     <div className="mt-3">
-                      <TranslationLinks translations={note.translations} />
+                      <TranslationLinks
+                        translations={source.translations}
+                        selectedLanguage={selectedLanguage[source.slug]}
+                        onSelect={(language) =>
+                          setSelectedLanguage((current) => ({
+                            ...current,
+                            [source.slug]: language,
+                          }))
+                        }
+                      />
                       <Link
                         href={`/notes/${note.slug}`}
                         className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary transition-colors mb-3"

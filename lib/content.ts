@@ -293,7 +293,7 @@ export function getPublishedNotes() {
 }
 
 export function getNoteBySlug(slug: string) {
-  return notes.find((n: Note) => n.slug === slug || n.slug === `notes/${slug}`);
+  return getPublishedNotes().find((n: Note) => n.slug === slug || n.slug === `notes/${slug}`);
 }
 
 export function getAllNoteTags() {

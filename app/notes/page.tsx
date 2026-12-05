@@ -16,7 +16,8 @@ export default function NotesPage() {
   const notes = getNotesForDisplay();
   const tags = getAllNoteTags();
 
-  const serialized = notes.map((note: Note) => ({
+  // 표시 목록에는 그룹 대표(한국어)만 남으므로, 번역본은 노트 자체에서 직렬화한다.
+  const serializeNote = (note: Note) => ({
     slug: getUrlSlug(note.slug),
     title: note.title || getUrlSlug(note.slug),
     date: note.date,
@@ -25,10 +26,13 @@ export default function NotesPage() {
     body: note.body,
     readingTime: note.metadata.readingTime,
     references: (note as any).references || [],
+  });
+  const serialized = notes.map((note: Note) => ({
+    ...serializeNote(note),
     translations: Object.fromEntries(
-      Object.entries(getNoteTranslationGroup(note)?.translations ?? {}).map(
-        ([lang, translation]) => [lang, getUrlSlug(translation!.slug)],
-      ),
+      Object.entries(getNoteTranslationGroup(note)?.translations ?? {})
+        .filter(([, translation]) => translation)
+        .map(([lang, translation]) => [lang, serializeNote(translation!)]),
     ),
   }));
 

@@ -14,6 +14,7 @@ import {
   getBasePostSlug,
   getPostSlugForLang,
   getAlternatePost,
+  getNoteBySlug,
 } from "@/lib/content";
 
 describe("getUrlSlug", () => {
@@ -52,7 +53,7 @@ describe("getAllPosts", () => {
     const posts = getAllPosts();
     for (let i = 0; i < posts.length - 1; i++) {
       expect(new Date(posts[i].date).getTime()).toBeGreaterThanOrEqual(
-        new Date(posts[i + 1].date).getTime()
+        new Date(posts[i + 1].date).getTime(),
       );
     }
   });
@@ -89,17 +90,33 @@ describe("getPostBySlug", () => {
   });
 });
 
+describe("getNoteBySlug", () => {
+  it("does not expose draft notes", () => {
+    expect(getNoteBySlug("next-image")).toBeUndefined();
+  });
+});
+
 describe("translation slug helpers", () => {
   it("영문 suffix를 제거해 기준 slug를 반환한다", () => {
-    expect(getBasePostSlug("blog-migration-to-custom-blog-en")).toBe("blog-migration-to-custom-blog");
-    expect(getBasePostSlug("posts/blog-migration-to-custom-blog-en")).toBe("blog-migration-to-custom-blog");
+    expect(getBasePostSlug("blog-migration-to-custom-blog-en")).toBe(
+      "blog-migration-to-custom-blog",
+    );
+    expect(getBasePostSlug("posts/blog-migration-to-custom-blog-en")).toBe(
+      "blog-migration-to-custom-blog",
+    );
     expect(getBasePostSlug("order-data-handling")).toBe("order-data-handling");
   });
 
   it("언어별 URL slug를 생성한다", () => {
-    expect(getPostSlugForLang("blog-migration-to-custom-blog", "ko")).toBe("blog-migration-to-custom-blog");
-    expect(getPostSlugForLang("blog-migration-to-custom-blog", "en")).toBe("blog-migration-to-custom-blog-en");
-    expect(getPostSlugForLang("blog-migration-to-custom-blog-en", "en")).toBe("blog-migration-to-custom-blog-en");
+    expect(getPostSlugForLang("blog-migration-to-custom-blog", "ko")).toBe(
+      "blog-migration-to-custom-blog",
+    );
+    expect(getPostSlugForLang("blog-migration-to-custom-blog", "en")).toBe(
+      "blog-migration-to-custom-blog-en",
+    );
+    expect(getPostSlugForLang("blog-migration-to-custom-blog-en", "en")).toBe(
+      "blog-migration-to-custom-blog-en",
+    );
   });
 
   it("현재 글의 반대 언어 번역본을 찾고 없으면 undefined를 반환한다", () => {
