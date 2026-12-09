@@ -107,7 +107,16 @@ type ViewMode = "list" | "card" | "timeline";
 const filterRowClass =
   "-mx-6 px-6 py-0.5 flex gap-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0 sm:mx-0 sm:px-0 sm:flex-wrap sm:overflow-visible";
 
-export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] }) {
+export function NotesView({
+  notes,
+  tags,
+  lang = "ko",
+}: {
+  notes: NoteData[];
+  tags: TagInfo[];
+  /** 페이지 기본 언어. 노트별로 고른 언어가 있으면 그쪽이 우선한다. */
+  lang?: NoteLanguage;
+}) {
   const [view, setView] = useState<ViewMode>("list");
   const [search, setSearch] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -237,7 +246,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
         /* Memo list view */
         <div className="space-y-1">
           {filtered.map((source, index) => {
-            const note = displayedNote(source, selectedLanguage[source.slug]);
+            const note = displayedNote(source, (selectedLanguage[source.slug] ?? lang));
             const isExpanded = expandedSlug === source.slug;
             return (
               <AnimateIn key={source.slug} delay={index * 100}>
@@ -289,7 +298,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                     <div className="px-4 pb-4 sm:pl-12 prose prose-sm prose-neutral dark:prose-invert max-w-none">
                       <TranslationLinks
                         translations={source.translations}
-                        selectedLanguage={selectedLanguage[source.slug]}
+                        selectedLanguage={(selectedLanguage[source.slug] ?? lang)}
                         onSelect={(language) =>
                           setSelectedLanguage((current) => ({
                             ...current,
@@ -317,7 +326,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
         /* Card grid view */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {filtered.map((source, index) => {
-            const note = displayedNote(source, selectedLanguage[source.slug]);
+            const note = displayedNote(source, (selectedLanguage[source.slug] ?? lang));
             const isExpanded = expandedSlug === source.slug;
             return (
               // 그리드 칸은 AnimateIn 이다 — 펼친 카드가 한 줄을 다 쓰도록 col-span 을 여기에 둔다
@@ -364,7 +373,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                     <div className="mx-4 mb-4 pt-3 border-t border-border/30">
                       <TranslationLinks
                         translations={source.translations}
-                        selectedLanguage={selectedLanguage[source.slug]}
+                        selectedLanguage={(selectedLanguage[source.slug] ?? lang)}
                         onSelect={(language) =>
                           setSelectedLanguage((current) => ({
                             ...current,
@@ -394,7 +403,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
         /* Timeline view */
         <div className="border-l-2 border-border/50 ml-2 space-y-0">
           {filtered.map((source, index) => {
-            const note = displayedNote(source, selectedLanguage[source.slug]);
+            const note = displayedNote(source, (selectedLanguage[source.slug] ?? lang));
             const isExpanded = expandedSlug === source.slug;
             return (
               <AnimateIn key={source.slug} delay={index * 100}>
@@ -440,7 +449,7 @@ export function NotesView({ notes, tags }: { notes: NoteData[]; tags: TagInfo[] 
                     <div className="mt-3">
                       <TranslationLinks
                         translations={source.translations}
-                        selectedLanguage={selectedLanguage[source.slug]}
+                        selectedLanguage={(selectedLanguage[source.slug] ?? lang)}
                         onSelect={(language) =>
                           setSelectedLanguage((current) => ({
                             ...current,
