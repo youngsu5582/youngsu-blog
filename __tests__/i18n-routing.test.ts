@@ -21,4 +21,18 @@ describe("getLanguageSwitchTarget", () => {
   it("번역본이 없는 글 상세에서는 대상 언어 글 목록으로 보낸다", () => {
     expect(getLanguageSwitchTarget("/posts/order-data-handling", "en")).toBe("/posts?lang=en");
   });
+
+  it("노트 목록에서는 노트 목록에 머물며 lang query만 전환한다", () => {
+    expect(getLanguageSwitchTarget("/notes", "en")).toBe("/notes?lang=en");
+    expect(getLanguageSwitchTarget("/notes?lang=en", "ko")).toBe("/notes");
+  });
+
+  it("번역본이 있는 노트 상세에서는 반대 언어 노트로 이동한다", () => {
+    expect(getLanguageSwitchTarget("/notes/kafka-producer-send", "en")).toBe("/notes/kafka-producer-send-en");
+    expect(getLanguageSwitchTarget("/notes/kafka-producer-send-en", "ko")).toBe("/notes/kafka-producer-send");
+  });
+
+  it("번역본이 없는 노트 상세에서는 대상 언어 노트 목록으로 보낸다", () => {
+    expect(getLanguageSwitchTarget("/notes/does-not-exist", "en")).toBe("/notes?lang=en");
+  });
 });

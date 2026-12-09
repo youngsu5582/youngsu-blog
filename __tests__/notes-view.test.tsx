@@ -71,4 +71,14 @@ describe("NotesView inline translations", () => {
       expect(screen.queryByRole("link", { name: "EN" })).toBeNull();
     },
   );
+
+  it("페이지 언어가 en 이면 번역본이 있는 노트를 영어로 보여 주고, 노트별로 다시 바꿀 수 있다", () => {
+    render(<NotesView notes={notes as never} tags={[]} lang="en" />);
+    fireEvent.click(screen.getByRole("button", { name: "Kafka send" }));
+
+    expect(screen.getByTestId("note-body").textContent).toContain("English body");
+    fireEvent.click(screen.getByRole("button", { name: "한국어" }));
+
+    expect(screen.getByTestId("note-body").textContent).toContain("한국어 본문");
+  });
 });
