@@ -92,6 +92,8 @@ const notes = defineCollection({
     description: s.string().optional().default(""),
     categories: s.array(s.string()).default([]),
     tags: s.array(s.string()).default([]),
+    draft: s.boolean().default(false),
+    lang: s.enum(["ko", "en"]).default("ko"),
     references: s
       .array(
         s.object({

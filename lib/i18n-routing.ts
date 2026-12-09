@@ -1,4 +1,11 @@
-import { getAlternatePost, getPostBySlug, getUrlSlug, type Post } from "@/lib/content";
+import {
+  getAlternatePost,
+  getNoteBySlug,
+  getNoteTranslationGroup,
+  getPostBySlug,
+  getUrlSlug,
+  type Post,
+} from "@/lib/content";
 import type { Locale } from "@/lib/i18n";
 
 function langListPath(lang: Locale) {
@@ -24,8 +31,26 @@ function getPostForPath(pathname: string): Post | undefined {
   return getPostBySlug(slug);
 }
 
+function isNoteDetail(pathname: string) {
+  return pathname.startsWith("/notes/") && pathname.split("/").filter(Boolean).length === 2;
+}
+
+/** 노트 상세는 번역본이 있으면 그 노트로, 없으면 대상 언어 노트 목록으로 보낸다. */
+function getNoteSwitchTarget(pathname: string, targetLang: Locale) {
+  const slug = decodeURIComponent(pathname.replace(/^\/notes\//, ""));
+  const note = getNoteBySlug(slug);
+  const translation = note ? getNoteTranslationGroup(note)?.translations[targetLang] : undefined;
+  if (translation) return `/notes/${getUrlSlug(translation.slug)}`;
+  if (note && (note.lang ?? "ko") === targetLang) return pathname;
+  return pathWithLang("/notes", targetLang);
+}
+
 export function getLanguageSwitchTarget(inputPath: string, targetLang: Locale) {
   const pathname = parsePath(inputPath);
+
+  if (isNoteDetail(pathname)) {
+    return getNoteSwitchTarget(pathname, targetLang);
+  }
 
   if (isPostDetail(pathname)) {
     const post = getPostForPath(pathname);
@@ -42,7 +67,12 @@ export function getLanguageSwitchTarget(inputPath: string, targetLang: Locale) {
     return langListPath(targetLang);
   }
 
-  if (pathname === "/posts" || pathname.startsWith("/categories") || pathname.startsWith("/tags")) {
+  if (
+    pathname === "/posts" ||
+    pathname === "/notes" ||
+    pathname.startsWith("/categories") ||
+    pathname.startsWith("/tags")
+  ) {
     return pathWithLang(pathname, targetLang);
   }
 

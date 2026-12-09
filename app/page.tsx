@@ -1,5 +1,14 @@
 import { siteConfig } from "@/config/site";
-import { getAllPosts, getAllArticles, getAllNotes, getUrlSlug, calcReadingTimeFromBody, getAlternatePost, type Note, type Article } from "@/lib/content";
+import {
+  getAllPosts,
+  getAllArticles,
+  getNotesForDisplay,
+  getUrlSlug,
+  calcReadingTimeFromBody,
+  getAlternatePost,
+  type Note,
+  type Article,
+} from "@/lib/content";
 import { PostCard } from "@/components/post/post-card";
 import { FeaturedPostCard } from "@/components/post/featured-post-card";
 import { ArticleCard } from "@/components/article/article-card";
@@ -21,7 +30,7 @@ export const metadata: Metadata = {
 export default function Home() {
   const recentPosts = getAllPosts("ko").slice(0, 5);
   const recentArticles = getAllArticles().slice(0, 3);
-  const recentNotes = getAllNotes().slice(0, 3);
+  const recentNotes = getNotesForDisplay().slice(0, 3);
 
   return (
     <div className="space-y-12">
@@ -33,9 +42,7 @@ export default function Home() {
           <div className="absolute -top-20 right-1/4 w-80 h-80 bg-gradient-to-bl from-[oklch(0.70_0.10_185)/0.04] to-transparent rounded-full blur-3xl" />
         </div>
 
-        <p className="text-sm text-muted-foreground mb-2 tracking-wide">
-          Welcome
-        </p>
+        <p className="text-sm text-muted-foreground mb-2 tracking-wide">Welcome</p>
         <h1 className="text-4xl font-bold tracking-tight leading-tight">
           <span className="theme-gradient-text">{siteConfig.author.name}</span>
           <span className="text-foreground">의 블로그</span>
@@ -59,9 +66,7 @@ export default function Home() {
       {recentPosts.length > 0 ? (
         <section>
           <div className="flex items-center justify-between mb-6">
-            <h2 className="text-lg font-semibold tracking-tight theme-heading">
-              최근 포스트
-            </h2>
+            <h2 className="text-lg font-semibold tracking-tight theme-heading">최근 포스트</h2>
             <Link
               href="/posts"
               className="text-sm text-muted-foreground hover:text-primary transition-colors duration-200 flex items-center gap-1"
@@ -112,12 +117,8 @@ export default function Home() {
         </section>
       ) : (
         <section>
-          <h2 className="text-lg font-semibold tracking-tight theme-heading">
-            최근 포스트
-          </h2>
-          <p className="text-muted-foreground mt-6 text-sm">
-            아직 포스트가 없습니다.
-          </p>
+          <h2 className="text-lg font-semibold tracking-tight theme-heading">최근 포스트</h2>
+          <p className="text-muted-foreground mt-6 text-sm">아직 포스트가 없습니다.</p>
         </section>
       )}
 
@@ -127,9 +128,7 @@ export default function Home() {
       {recentArticles.length > 0 && (
         <section>
           <div className="flex items-center justify-between mb-6">
-            <h2 className="text-lg font-semibold tracking-tight theme-heading">
-              최근 아티클
-            </h2>
+            <h2 className="text-lg font-semibold tracking-tight theme-heading">최근 아티클</h2>
             <Link
               href="/articles"
               className="text-sm text-muted-foreground hover:text-primary transition-colors duration-200 flex items-center gap-1"
@@ -166,9 +165,7 @@ export default function Home() {
       {recentNotes.length > 0 && (
         <section>
           <div className="flex items-center justify-between mb-6">
-            <h2 className="text-lg font-semibold tracking-tight theme-heading">
-              최근 학습 노트
-            </h2>
+            <h2 className="text-lg font-semibold tracking-tight theme-heading">최근 학습 노트</h2>
             <Link
               href="/notes"
               className="text-sm text-muted-foreground hover:text-primary transition-colors duration-200 flex items-center gap-1"

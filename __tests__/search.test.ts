@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildSearchIndex } from "@/lib/search";
+import { buildSearchIndex, matchesSearchQuery } from "@/lib/search";
 
 describe("buildSearchIndex", () => {
   it("검색 인덱스를 반환한다", () => {
@@ -25,5 +25,24 @@ describe("buildSearchIndex", () => {
       expect(p.lang).toBeDefined();
       expect(["ko", "en"]).toContain(p.lang);
     });
+  });
+});
+
+describe("translated note search", () => {
+  it("matches a note through either translation title", () => {
+    expect(
+      matchesSearchQuery(
+        {
+          title: "카프카 send",
+          slug: "kafka-producer-send",
+          description: "",
+          tags: [],
+          categories: [],
+          type: "note",
+          searchText: "카프카 send Kafka producer send",
+        },
+        "producer",
+      ),
+    ).toBe(true);
   });
 });
