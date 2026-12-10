@@ -1,0 +1,533 @@
+---
+title: "How Does a Class Get Loaded? (Subtitle: No duplicate ExecutionAttribute names allowed ...)"
+date: "2026-12-10T00:00:00.000Z"
+categories: []
+tags: []
+image: /assets/img/thumbnail/class-loader.png
+author: 이영수
+lang: en
+---
+
+### 3-Line Summary
+
+1. The JVM loads, links, and initializes classes, in that order. `static` initialization runs once when the class is first used—not when it is loaded.
+2. Class loaders usually ask their parent first. And classes are distinguished not by name alone, but by the pair “name + defining loader,” so even the same file becomes a different class when loaded by a different loader.
+3. devtools uses a loader that reverses this order. As a result, the same class was loaded twice, and a server launched from the IDE failed to start. This post uses that incident as a starting point to investigate how classes are loaded through experiments.
+
+I added a global interceptor to record trace spans for AWS SDK calls.
+
+```java
+public class AwsSdkTracingInterceptor implements ExecutionInterceptor {  
+  
+    private static final ExecutionAttribute<ExecutionInterceptor> TRACING =  
+            new ExecutionAttribute<>("AwsSdkTracingInterceptor.tracing");  
+    private static final ExecutionInterceptor PASS_THROUGH = new ExecutionInterceptor() {  
+    };  
+  
+    private static final AtomicReference<ExecutionInterceptor> BOUND_INTERCEPTOR = new AtomicReference<>();  
+  
+    public static void bind(OpenTelemetry openTelemetry) { 
+    BOUND_INTERCEPTOR.set(AwsSdkTelemetry.create(openTelemetry).createExecutionInterceptor());  
+    }
+}
+```
+
+The server deployed remotely started up fine, but I ran into a strange issue where it failed to start when launched directly on my local machine.
+
+```
+Caused by: java.lang.IllegalArgumentException: No duplicate ExecutionAttribute names allowed but both ExecutionAttributes 372f7a8d and 2f92e0f4 have the same name: TracingInterceptor.tracing. ExecutionAttributes should be referenced from a shared static constant to protect against erroneous or unexpected collisions.
+        at software.amazon.awssdk.core.interceptor.ExecutionAttribute.ensureUnique(ExecutionAttribute.java:125)
+        at software.amazon.awssdk.core.interceptor.ExecutionAttribute.<init>(ExecutionAttribute.java:71)
+        at software.amazon.awssdk.core.interceptor.ExecutionAttribute.<init>(ExecutionAttribute.java:63)
+        at demo.TracingInterceptor.<clinit>(TracingInterceptor.java:9)
+```
+
+The cause was that the same class had been loaded twice into the JVM.
+-> How can there be two classes when there is only one `.class` file?
+
+This post starts with that question and looks at the class-loading process and class loaders in turn.
+(I’ll take a closer look at the incident at the end!)
+
+> Test environment: OpenJDK 21.0.6
+
+## Classes and Loading
+
+When you compile a `.java` file, you get one `.class` file for each class.
+
+```
+$ ls out/demo
+Counter.class Delegation.class Delegation$LoggingLoader.class Greeter.class Helper.class …
+$ xxd -l 8 out/demo/Greeter.class
+00000000: cafe babe 0000 0041                      .......A
+```
+
+A `.class` file contains the definition of a single class in bytes.
+→ They are just bytes on disk; they cannot be executed as they are.
+
+The JVM has to find and read these bytes by name, then use them to create a class before it can be used. This is loading.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/10/b072eb20ca0eeedf1ffffdaaf9fa0b15.png)
+
+|       | `.class` file        | Class           |
+| ----- | ------------------ | ------------- |
+| Where it exists | Disk (directory · jar) | Inside the JVM |
+| Form    | Bytes                | `Class` object    |
+| Created by | Compiler               | JVM (class loader) |
+
+So why keep these separate?
+Keeping the files on disk and reading them when executing gives us three benefits.
+
+1. Use the same file anywhere.
+
+The contents of a `.class` file are instructions (bytecode) that the JVM reads.
+→ The same `.class` file can be used across different OSes and CPUs; the JVM on each environment handles reading it.
+
+2. Load only what you use.
+
+The JVM loads classes while the program is running.
+
+- At startup, it loads the class containing `main` and calls `main`.
+- All subsequent execution continues from `main`.
+
+In other words, classes are loaded just before the line that first uses them, not when the program starts.
+→ They are found by name when needed.
+
+3. Classes are connected to each other only by name.
+
+A `.class` file contains the names of other classes, not their locations.
+Instructions contain only numbers; following those numbers leads to name strings.
+
+```
+$ javap -v -cp out demo.LazyLoad
+  #21 = Methodref          #22.#23        // demo/Greeter.hello:()Ljava/lang/String;
+  #22 = Class              #24            // demo/Greeter
+  …
+  #24 = Utf8               demo/Greeter
+  #25 = Utf8               hello
+  …
+        11: invokestatic  #21                 // Method demo/Greeter.hello:()Ljava/lang/String;
+```
+
+> What follows `//` shows the references followed from `javap`’s numbers.
+
+→ At runtime, the JVM finds the class by name and links to it. That’s why you can change and recompile only one side.
+
+```
+$ java -cp out demo.LazyLoad      # exactly as originally compiled
+…
+2. hello
+$ javac -d out Greeter.java       # recompile only Greeter after changing it ("hello" → "hi")
+$ java -cp out demo.LazyLoad      # LazyLoad was not recompiled
+…
+2. hi
+```
+
+`LazyLoad.class` is unchanged, but the result has changed.
+→ This is also why you can swap out just a library jar.
+
+> The place where a class is found is not fixed to a file either.
+> Usually it is read from a file, but it can also be fetched over a network or generated while the program is running.
+
+- A `.class` file is bytes; a class is created by the JVM reading those bytes.
+- Loading happens at runtime, by looking up a class by name.
+
+## The Three Stages of Class Loading
+
+The JVM loads a class in three stages.
+Linking happens after loading, and initialization happens after verification and preparation are complete.
+
+![[클래스 로딩 그림 01 - 세 단계.excalidraw]]
+
+| Stage                  | What it does                                                                                   |
+| ------------------- | -------------------------------------------------------------------------------------- |
+| Loading         | Finds the bytes of a `.class` by name and creates a `Class` object                                                |
+| Linking         | Verification · preparation · resolution. During preparation, `static` fields are created and assigned their default values |
+| Initialization | Assigns values to `static` fields and executes `static {}` blocks                                                   |
+
+Let’s confirm through an experiment that loading and initialization happen at different times.
+
+```java
+public class Greeter {
+
+    static {
+        System.out.println("   Greeter 초기화");
+    }
+
+    public static String hello() {
+        return "hello";
+    }
+}
+```
+
+```java
+System.out.println("1. 시작");
+Class<?> loaded = Class.forName("demo.Greeter", false, LoadVsInit.class.getClassLoader());
+System.out.println("2. 로딩만 했다 = " + loaded.getName());
+System.out.println("3. " + Greeter.hello());
+System.out.println("4. " + Greeter.hello());
+```
+
+If the second argument to `Class.forName` is `false`, it loads the class without initializing it.
+
+```
+1. 시작
+2. 로딩만 했다 = demo.Greeter
+   Greeter 초기화
+3. hello
+4. hello
+```
+
+1. The `Class` object is already in hand at step 2 → the `static` block has not run yet.
+2. At step 3, the `static` method is called for the first time → initialization happens immediately before that.
+3. It does not run again at step 4 → an already initialized class is not initialized again.
+
+> The cases that trigger initialization are listed in the specification.
+> (Java Language Specification 12.4.1 - [12.4.1. When Initialization Occurs](https://docs.oracle.com/javase/specs/jls/se12/html/jls-12.html#jls-12.4.1))
+> - When an object is created
+> - When a `static` method is called
+> - When a value is assigned to a `static` field or a non-constant `static` field is read
+> - And certain reflective method calls
+
+The stages are easier to see when you enable JVM logging.
+
+```
+1. 시작
+[0.021s][info][class,load] demo.Greeter source: file:<explore>/out/
+2. 로딩만 했다 = demo.Greeter
+[0.025s][info][class,init] Start class verification for: demo.Greeter
+[0.025s][info][class,init] End class verification for: demo.Greeter
+   Greeter 초기화
+3. hello
+4. hello
+```
+
+> Reproduce with: `java -Xlog:class+load=info,class+init=info:stdout …`
+
+- Loaded classes and initialized classes are separate things.
+- `static` initialization runs once when the class is first used.
+
+## Class Loaders and Parent Delegation
+
+- ClassLoader: an object responsible for loading; it reads byte files and loads them into the JVM.
+
+The JVM has three built-in loaders.
+
+| Loader        | What it loads                               | In the experiment above                |
+| --------- | ----------------------------------- | --------------------- |
+| bootstrap | The loader built into the JVM. It usually appears as `null` in code | `String`              |
+| platform  | Platform classes                             | `java.sql.Connection` |
+| app       | Classes on the classpath                          | `LoaderChain`         |
+
+Loaders have parents.
+When asked to find a class, a loader usually passes the request to its parent first and checks its own path only if the parent cannot find it.
+
+| Method         | What it does                                       |
+| ----------- | ------------------------------------------ |
+| `loadClass` | Requests a class. The JVM calls this method when resolving a class reference |
+| `findClass` | Actually finds a `.class` on the loader’s path. Implemented differently by each loader  |
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/10/058664eb18aa91b0745e071da1e6efed.png)
+
+We can observe this order through an experiment as well.
+What happens if we create a loader that logs calls and set its parent to the platform loader?
+
+```java
+static class LoggingLoader extends URLClassLoader {
+    …
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        System.out.println("loadClass(" + name + ")");
+        return super.loadClass(name, resolve);
+    }
+
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+        System.out.println("   findClass(" + name + ")");
+        return super.findClass(name);
+    }
+}
+```
+
+```java
+System.out.println("-- 부모가 아는 클래스");
+loader.loadClass("java.lang.String");
+```
+
+```
+-- 부모가 아는 클래스
+loadClass(java.lang.String)
+```
+
+`findClass` is not called for `String`.
+→ It is found by the parent.
+
+```java
+System.out.println("-- 부모가 모르는 클래스");
+loader.loadClass("demo.Greeter");
+```
+
+```
+-- 부모가 모르는 클래스
+loadClass(demo.Greeter)
+   findClass(demo.Greeter)
+loadClass(java.lang.Object)
+```
+
+`findClass` is called for `demo.Greeter`.
+→ The parent could not find it, so the loader looks on its own path.
+
+After that, `loadClass(java.lang.Object)` is called.
+→ The loader that loaded `Greeter` is asked again to find its superclass.
+-> It is found by the parent.
+
+> When a class refers to another class, the JVM asks the loader that loaded the first class to find the referenced class.
+> (JVM Specification 5.3 - [5.3. Invocation Contexts](https://docs.oracle.com/javase/specs/jls/se12/html/jls-5.html#jls-5.3)).
+
+```java
+System.out.println("-- 같은 클래스를 한 번 더");
+loader.loadClass("demo.Greeter");
+```
+
+```
+-- 같은 클래스를 한 번 더
+loadClass(demo.Greeter)
+```
+
+`findClass` is not called for `demo.Greeter` the second time.
+→ The already loaded class is returned.
+
+## How Classes Are Distinguished
+
+The JVM does not distinguish classes by name alone.
+It distinguishes them by the pair `name + the loader that directly loaded the class`.
+
+> The loader that directly loads a class is called its defining loader.
+
+What happens if we have two loaders each load the same `.class` file?
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/10/be90133b39b02b2dd32dfd1fe9ad60a0.png)
+
+### Test Cases
+
+```java
+public class Counter {
+
+    private static int count;
+
+    static {
+        System.out.println("Counter 초기화 — 올린 로더 = " + Counter.class.getClassLoader().getName());
+    }
+
+    public static int increment() {
+        return ++count;
+    }
+    …
+    public static ClassLoader helperLoader() {
+        return Helper.class.getClassLoader();
+    }
+}
+```
+
+The two loaders look at the same directory, and both have the platform loader as their parent.
+
+```java
+ClassLoader parent = ClassLoader.getPlatformClassLoader();
+ClassLoader loader1 = new URLClassLoader("loader-1", classesDir, parent);
+ClassLoader loader2 = new URLClassLoader("loader-2", classesDir, parent);
+```
+
+1. Load the same name with the two loaders and compare them.
+
+```java
+Class<?> a = loader1.loadClass("demo.Counter");
+Class<?> b = loader2.loadClass("demo.Counter");
+System.out.println("이름이 같은가 = " + a.getName().equals(b.getName()));
+System.out.println("같은 클래스인가 = " + (a == b));
+```
+
+```
+이름이 같은가 = true
+같은 클래스인가 = false
+```
+
+The names are the same, but the `Class` objects are different.
+→ They are different classes.
+
+2. Get the `increment` method from class a and call it.
+
+```java
+a.getMethod("increment").invoke(null);
+a.getMethod("increment").invoke(null);
+System.out.println("A.count = " + a.getMethod("count").invoke(null));
+System.out.println("B.count = " + b.getMethod("count").invoke(null));
+```
+
+```
+Counter 초기화 — 올린 로더 = loader-1
+A.count = 2
+
+Counter 초기화 — 올린 로더 = loader-2
+B.count = 0
+```
+
+We called `increment` on A twice, but B’s `count` is 0.
+→ Each class has its own `static` fields.
+
+The initialization log was also printed twice.
+→ Initialization happens separately for each class.
+
+3. Check the class loaders of a and b.
+
+```java
+System.out.println("A 가 참조한 Helper 의 로더 = " + ((ClassLoader) a.getMethod("helperLoader").invoke(null)).getName());
+System.out.println("B 가 참조한 Helper 의 로더 = " + ((ClassLoader) b.getMethod("helperLoader").invoke(null)).getName());
+```
+
+```
+A 가 참조한 Helper 의 로더 = loader-1
+B 가 참조한 Helper 의 로더 = loader-2
+```
+
+`Helper` referenced by A was loaded by loader-1, and `Helper` referenced by B was loaded by loader-2.
+→ Referenced classes are looked up by the loader that loaded the referring class.
+
+4. Try casting an object from a to b.
+
+```java
+Object fromA = a.getDeclaredConstructor().newInstance();
+try {
+    b.cast(fromA);
+} catch (ClassCastException ex) {
+    System.out.println("B 로 캐스팅 = " + ex.getMessage());
+}
+```
+
+```
+B 로 캐스팅 = Cannot cast demo.Counter to demo.Counter
+```
+
+An object from A cannot be cast to B.
+→ They are different types despite having the same name.
+
+## Loaders That Reverse the Order
+
+The two loaders in the experiment above do not know about each other, so they do not share statics and their class information is different.
+
+The same thing can happen between a parent and a child.
+When both parent and child can see the same directory, the child loader can do one of two things.
+
+| Child loader            | When it receives a request       | Which loader loads the file          |
+| ---------------- | ------------- | -------------------- |
+| Delegating child (default order) | Passes it to the parent      | Always the parent               |
+| Child that reads directly         | Loads it itself first | The child. Requests made directly to the parent go to the parent |
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/10/536ee836aaf612879b93feb9cc6d1854.png)
+
+What happens if the parent has already loaded `Counter` and we ask two children for the same class?
+
+```java
+ClassLoader parent = SelfFirst.class.getClassLoader();
+
+ClassLoader handsOver = new URLClassLoader("맡기는 자식", classesDir, parent);
+ClassLoader readsItself = new ReadsItselfLoader("직접 읽는 자식", classesDir, parent);
+
+Class<?> fromParent = parent.loadClass("demo.Counter");
+
+Class<?> a = handsOver.loadClass("demo.Counter");
+Class<?> b = readsItself.loadClass("demo.Counter");
+```
+
+```
+[맡기는 자식] Counter 를 올린 로더 = app
+[맡기는 자식] 부모가 올린 것과 같은 클래스인가 = true
+```
+
+It only delegated the request, and the parent (app) loaded the class → There is only one defining loader, so there is only one class.
+
+```
+[직접 읽는 자식] Counter 를 올린 로더 = 직접 읽는 자식
+[직접 읽는 자식] 부모가 올린 것과 같은 클래스인가 = false
+```
+
+It loaded the class again even though the parent had already loaded it → There are two defining loaders, so there are two classes.
+
+- If the child delegates to the parent, there is only one class, regardless of who requests it.
+- If the child reads the class directly, there can be two classes even when the parent can load it too.
+
+## What Happened
+
+Now we can understand the incident from the beginning. It is a result of the experiment in the previous section.
+
+`spring-boot-devtools` is a development tool that automatically restarts the application when you change code.
+To make restarts faster, it loads only the code you edit with a separate loader, and this loader reads classes directly.
+
+The reason requests go to different loaders is the same: a class asks the loader that loaded it.
+
+- `TracingConfig` is in a shared module, so the restart loader loaded it → requests go to the restart loader.
+- The AWS SDK is in a jar, so the app loader loaded it → requests go to the app loader.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/10/820ee47abdeef2adb75aafa983dbaae2.png)
+
+→ Both the restart loader (B) and the app loader (A) load it. The interceptor class exists twice.
+-> If there are two classes, `static` initialization runs twice as well.
+-> This interceptor registers a name with the SDK during initialization.
+
+```java
+private static final ExecutionAttribute<ExecutionInterceptor> TRACING =
+        new ExecutionAttribute<>("TracingInterceptor.tracing");
+```
+
+There is only one SDK in the app loader, and it does not accept the same name twice.
+→ The second registration is rejected.
+
+```
+Caused by: java.lang.IllegalArgumentException: No duplicate ExecutionAttribute names allowed but both ExecutionAttributes 372f7a8d and 2f92e0f4 have the same name: TracingInterceptor.tracing. ExecutionAttributes should be referenced from a shared static constant to protect against erroneous or unexpected collisions.
+    …
+    at demo.TracingInterceptor.<clinit>(TracingInterceptor.java:9)
+```
+
+There was no problem with `gradle bootRun` or the deployed server.
+In those cases, the shared module is on the classpath as a single jar file rather than as a directory.
+→ The restart loader does not take responsibility for it, so only one class is created.
+
+=> In other words, the same class existed twice, so `static` initialization ran twice, and a name that could only be registered once was registered twice.
+
+> It seems possible that different versions of AWS modules could also create the same name on both sides and cause a collision.
+> - [A question about a similar symptom](https://stackoverflow.com/questions/73327181/error-about-duplicate-executionattributes-when-calling-a-query-using-the-dynamod)
+
+### Resolution
+
+I made the registered name different for each class.
+
+> There may be other ways, but since I only needed to fix the issue locally, I took the simplest approach.
+
+```java
+private static final ExecutionAttribute<ExecutionInterceptor> TRACING = new ExecutionAttribute<>(
+        "TracingInterceptor.tracing@"
+                + Integer.toHexString(System.identityHashCode(TracingInterceptor.class)));
+```
+
+`identityHashCode` is a value assigned to each object.
+A and B are different `Class` objects, so this value differs.
+→ The value appended to the name is different, preventing duplicate registrations.
+
+> There is no guarantee that `identityHashCode` always returns different values for different objects.
+> However, the chance of a collision is very, very low.
+
+## Conclusion
+
+When I studied JVM Deep Dive a while ago,
+I learned about the loading process only in abstract terms, so it was fun to look into it in more detail.
+
+Lazy loading / loader abstraction / the criteria for duplicate classes
+
+The Mysterious Java Encyclopedia of Useless Knowledge
+
+## References
+
+- [Java Language Specification, Chapter 12 — Execution](https://docs.oracle.com/javase/specs/jls/se21/html/jls-12.html) (12.2 Loading · 12.3 Linking · 12.4 Initialization)
+- [JVM Specification 5.3 — Creation and Loading](https://docs.oracle.com/javase/specs/jvms/se21/html/jvms-5.html#jvms-5.3)
+- [`ClassLoader` API documentation](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/ClassLoader.html) (delegation model · Run-time Built-in Class Loaders · `loadClass`)
+- [`Class` API documentation](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Class.html) (`forName` · `getClassLoader`)
+- [Spring Boot Reference — Developer Tools](https://docs.spring.io/spring-boot/reference/using/devtools.html)
+- spring-boot-devtools 4.1.3 source: `ChangeableUrls` · `RestartClassLoader`
