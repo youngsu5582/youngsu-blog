@@ -1,0 +1,87 @@
+---
+title: Thread Pool, Connection Pool
+date: "Fri Dec 11 2026 00:00:00 GMT+0000 (Coordinated Universal Time)"
+description: 
+categories: []
+tags: []
+author: 이영수
+lang: en
+---
+
+These two concepts can catch you off guard when someone suddenly asks, “What’s the difference between them?”
+
+Especially if you think about it from Tomcat’s perspective, you might fall into the misconception that:
+
+> “Tomcat uses a Request Per Thread model, so isn’t it one-to-one in the same way?”
+
+But they’re different.
+
+### Thread Pool
+
+A thread pool manages and reuses the threads that execute tasks.
+
+- Purpose: Reduce the cost of creating threads and manage the number of threads available to execute tasks
+
+- Tomcat’s request-processing thread pool
+- The execution thread pool used by Spring’s `@Async`
+
+and other similar uses.
+
+- Instead of creating and destroying a new thread for every request, threads are created in advance or created as needed and then reused
+- When all threads are occupied, the system behaves according to its policy:
+	- Queue the task
+	- Reject the request
+	- Discard the task
+
+### Connection Pool
+
+A connection pool manages and reuses connections to external systems.
+
+- Purpose: Reduce the cost of establishing connections and authenticating, and manage the number of connections that can be used concurrently
+
+- DB connection pool - HikariCP
+- HTTP connection pool - WebClient
+
+and other similar uses.
+
+> A thread is an employee doing the work, while a connection is a phone line used to communicate with the outside world.
+
+## HTTP Requests from Regular Users
+
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/11/43c84d89401c7908785898d9d99f6b33.png)
+
+> HTTP + Tomcat NIO + Spring MVC
+
+1. Establish a TCP connection between the browser and the server. (For HTTPS, perform a TLS Handshake.)
+2. Tomcat’s Acceptor accepts the connection and obtains a socket for communicating with the client.
+3. Tomcat’s Poller checks whether the connected socket is ready for I/O.
+4. When the request data is ready (the socket is ready to be read), Tomcat passes the processing task to the thread pool.
+5. A worker thread reads and processes the HTTP request and executes the Spring MVC logic.
+6. After processing the response, the worker thread is reused for another task.
+7. If Keep-Alive is used, the connection can remain open, allowing other requests to be received over the same connection.
+
+=> In other words, Tomcat manages connections, but it does not manage them like Hikari CP does. (No connection pool.)
+
+### DB Requests
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/11/346bab06ecaad4be68dac8c4d5639040.png)
+
+1. A Tomcat worker thread executes the application logic and accesses the DB.
+2. The application borrows an available DB connection from HikariCP.
+3. It sends SQL to PostgreSQL over the connection.
+4. The DB returns the result.
+5. The Tomcat worker thread receives the result and performs the remaining work.
+6. When it is done using the DB connection, it returns the connection to HikariCP.
+
+=> HikariCP does not immediately close a returned connection; it keeps it available for reuse by other tasks.
+
+---
+
+Thread pools and connection pools are fundamentally different concepts, and they reuse different things.
+
+- Thread pool: Reuses the worker threads that process requests
+- Connection pool: Reuses connections to external systems
+
+In Tomcat’s case, it can be easy to mistake the two as being linked. A thread processing a task may have to wait to acquire a DB connection.
+-> But that does not mean you can say, “Tomcat is a connection pool!”
