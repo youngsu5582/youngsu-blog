@@ -411,6 +411,7 @@ export default function WritePage() {
 
   // Load a specific draft
   const loadDraft = (draft: Draft) => {
+    setSavedFilePath(null);
     setCollection(draft.collection);
     setTitle(draft.title === "(제목 없음)" ? "" : draft.title);
     setSlug(draft.slug);
@@ -544,6 +545,7 @@ export default function WritePage() {
   }, []);
 
   const resetDraft = useCallback(() => {
+    setSavedFilePath(null);
     setCollection("posts");
     setTitle("");
     setSlug("");
@@ -572,6 +574,41 @@ export default function WritePage() {
     setSaving(true);
     setResult(null);
     try {
+      if (savedFilePath) {
+        if (!savedFilePath.startsWith(`content/${collection}/`)) {
+          setResult({ success: false, message: "저장한 글의 유형은 편집 화면에서 변경하세요" });
+          setSaving(false);
+          return;
+        }
+        const current = await fetch(`/api/admin/edit?file=${encodeURIComponent(savedFilePath)}`);
+        const currentData = await current.json();
+        if (!current.ok) throw new Error(currentData.error || "저장된 글을 읽지 못했습니다");
+        const savedSlug = savedFilePath.split("/").pop()?.replace(/\.mdx$/, "");
+        const response = await fetch("/api/admin/edit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            file: savedFilePath,
+            frontmatter: {
+              ...currentData.frontmatter,
+              title, description, categories, tags, image: thumbnail || undefined,
+              related: relatedSlugs,
+              series: seriesMode === "none" ? undefined : series.series,
+              seriesOrder: seriesMode === "none" ? undefined : Number(series.seriesOrder) || undefined,
+              seriesDescription: seriesMode === "none" ? undefined : series.seriesDescription || undefined,
+              seriesStatus: seriesMode === "none" ? undefined : series.seriesStatus,
+            },
+            body: content,
+            newSlug: slug && slug !== savedSlug ? slug : undefined,
+          }),
+        });
+        const updated = await response.json();
+        if (!updated.success) throw new Error(updated.error || "저장 실패");
+        if (updated.newFile) setSavedFilePath(updated.newFile);
+        setResult({ success: true, message: "저장 완료" });
+        setSaving(false);
+        return;
+      }
       const res = await fetch("/api/admin/write", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -604,8 +641,8 @@ export default function WritePage() {
       } else {
         setResult({ success: false, message: data.error });
       }
-    } catch {
-      setResult({ success: false, message: "저장 실패" });
+    } catch (error) {
+      setResult({ success: false, message: error instanceof Error ? error.message : "저장 실패" });
     }
     setSaving(false);
   };

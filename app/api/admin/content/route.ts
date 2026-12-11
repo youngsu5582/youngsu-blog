@@ -178,7 +178,7 @@ export async function GET(req: Request) {
 
           // Check if already in Velite results
           const alreadyExists = items.some(item =>
-            item.collection === collection && item.slug.endsWith(slug)
+            item.collection === collection && item.slug === slug
           );
 
           if (!alreadyExists) {

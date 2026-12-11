@@ -58,6 +58,12 @@ describe("Admin publish page", () => {
         if (url === "/api/admin/posts") {
           return Promise.resolve(new Response(JSON.stringify({ posts, categories: ["Blog"], tags: ["admin"] }), { status: 200 }));
         }
+        if (url.startsWith("/api/admin/edit?file=")) {
+          return Promise.resolve(new Response(JSON.stringify({ frontmatter: { title: "새 글", categories: ["Blog"], tags: ["admin"] }, body: "본문" }), { status: 200 }));
+        }
+        if (url === "/api/admin/edit" && init?.method === "POST") {
+          return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }));
+        }
 
         if (url === "/api/admin/ai/providers") {
           return Promise.resolve(new Response(JSON.stringify({
@@ -163,8 +169,11 @@ describe("Admin publish page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "제안 적용" }));
 
-    expect(screen.getByDisplayValue("AI 설명")).toBeTruthy();
+    expect(await screen.findByDisplayValue("AI 설명")).toBeTruthy();
     expect(screen.getByText("ai-tag")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("checkbox")[0]);
+    fireEvent.click(screen.getByRole("button", { name: /새 글/ }));
+    expect(screen.getByDisplayValue("AI 설명")).toBeTruthy();
   });
 
   it("AI 제안의 새 태그와 목록에 없어 뺀 카테고리를 diff 에서 알린다", async () => {

@@ -6,37 +6,8 @@ import matter from "gray-matter";
  * Handles arrays, booleans, numbers, and strings with proper escaping
  */
 export function serializeFrontmatter(data: Record<string, unknown>): string {
-  const lines = ["---"];
-
-  for (const [key, val] of Object.entries(data)) {
-    if (val === undefined || val === null) continue;
-
-    if (Array.isArray(val)) {
-      if (val.length === 0) {
-        lines.push(`${key}: []`);
-      } else {
-        lines.push(`${key}:`);
-        val.forEach((v: string) => {
-          const str = String(v);
-          // Escape numeric strings to preserve them as strings
-          lines.push(/^\d+$/.test(str) ? `  - "${str}"` : `  - ${str}`);
-        });
-      }
-    } else if (typeof val === "boolean" || typeof val === "number") {
-      lines.push(`${key}: ${val}`);
-    } else {
-      const str = String(val);
-      // Escape strings that contain special YAML characters
-      if (str.includes(":") || str.includes("#") || str.includes('"') || str.includes("'")) {
-        lines.push(`${key}: "${str.replace(/"/g, '\\"')}"`);
-      } else {
-        lines.push(`${key}: ${str}`);
-      }
-    }
-  }
-
-  lines.push("---");
-  return lines.join("\n");
+  const entries = Object.entries(data).filter(([, value]) => value !== undefined && value !== null);
+  return matter.stringify("", Object.fromEntries(entries)).trimEnd();
 }
 
 /**

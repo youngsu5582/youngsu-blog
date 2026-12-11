@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Loader2, Rocket, Search, Check, Image as ImageIcon, Languages, FileText, Sparkles, GitPullRequest, GitCommit, AlertTriangle, Eye } from "lucide-react";
 import { TagInput } from "@/components/admin/tag-input";
 import { readAiResult } from "@/lib/admin-ai-client";
@@ -205,6 +205,7 @@ export default function PublishPage() {
   const [openPrs, setOpenPrs] = useState<PublishPr[]>([]);
   const [prsError, setPrsError] = useState<string | null>(null);
   const [targetPrNumber, setTargetPrNumber] = useState<number | null>(null);
+  const openedLinkRef = useRef(false);
 
   const loadPosts = () =>
     fetch("/api/admin/posts")
@@ -213,9 +214,13 @@ export default function PublishPage() {
         setPosts(data.posts || []);
         setAllCategories(data.categories || []);
         setAllTags(data.tags || []);
+        if (data.error) setResult({ success: false, message: data.error });
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch(() => {
+        setResult({ success: false, message: "발행 대기 목록을 불러오지 못했습니다" });
+        setLoading(false);
+      });
 
   // 열린 발행 PR. 못 읽어도 발행 화면은 그대로 쓴다.
   const loadPrs = () =>
@@ -343,6 +348,18 @@ export default function PublishPage() {
     setResult(null);
   };
 
+  useEffect(() => {
+    if (loading || openedLinkRef.current) return;
+    openedLinkRef.current = true;
+    const file = new URLSearchParams(window.location.search).get("file");
+    if (!file) return;
+    const post = posts.find((item) => item.filePath === file);
+    if (post) toggleSelect(post);
+    else setResult({ success: false, message: "발행할 변경사항을 찾지 못했습니다. 글을 저장했는지 확인하세요." });
+  // 발행 목록을 읽은 후 링크의 글을 한 번만 선택한다.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, posts]);
+
   const updateFrontmatter = (filePath: string, fm: Frontmatter) => {
     setSelectedPosts((prev) => {
       const next = new Map(prev);
@@ -405,19 +422,42 @@ export default function PublishPage() {
     setAiLoading(false);
   };
 
-  const applyPendingAiSuggestion = () => {
+  const applyPendingAiSuggestion = async () => {
     if (!pendingAiSuggestion) return;
     const target = selectedPosts.get(pendingAiSuggestion.filePath);
     if (!target) return;
     const suggestion = pendingAiSuggestion.suggestion;
-    updateFrontmatter(pendingAiSuggestion.filePath, {
+    const updatedFrontmatter = {
       ...target.frontmatter,
       description: suggestion.description || target.frontmatter.description,
       categories: suggestion.categories || target.frontmatter.categories,
       tags: suggestion.tags || target.frontmatter.tags,
-    });
+    };
+    try {
+      const response = await fetch(`/api/admin/edit?file=${encodeURIComponent(pendingAiSuggestion.filePath)}`);
+      const current = await response.json();
+      if (!response.ok) throw new Error(current.error || "글을 읽지 못했습니다");
+      const saved = await fetch("/api/admin/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          file: pendingAiSuggestion.filePath,
+          frontmatter: { ...current.frontmatter, ...updatedFrontmatter },
+          body: current.body,
+        }),
+      });
+      const result = await saved.json();
+      if (!saved.ok || !result.success) throw new Error(result.error || "저장 실패");
+    } catch (error) {
+      setResult({ success: false, message: error instanceof Error ? error.message : "저장 실패" });
+      return;
+    }
+    updateFrontmatter(pendingAiSuggestion.filePath, updatedFrontmatter);
+    setPosts((previous) => previous.map((post) => post.filePath === pendingAiSuggestion.filePath
+      ? { ...post, ...updatedFrontmatter }
+      : post));
     setPendingAiSuggestion(null);
-    setResult({ success: true, message: `AI(${pendingAiSuggestion.model}) 제안 적용됨 — 확인 후 수정하세요` });
+    setResult({ success: true, message: `AI(${pendingAiSuggestion.model}) 제안을 적용하고 저장했습니다` });
   };
 
   const formatAiDiff = (label: string, before: string | string[], after?: string | string[]) => {
@@ -721,8 +761,8 @@ export default function PublishPage() {
         {prsPanel}
         <div className="flex flex-col items-center justify-center py-16 border border-dashed border-border rounded-lg">
           <div className="p-3 rounded-full bg-green-500/10 mb-4"><Check className="h-6 w-6 text-green-500" /></div>
-          <p className="text-sm font-medium">발행할 포스트가 없습니다</p>
-          <p className="text-xs text-muted-foreground mt-1">content/posts/에 새 .mdx 파일을 추가하세요</p>
+          <p className="text-sm font-medium">{result && !result.success ? "발행 목록을 확인할 수 없습니다" : "발행할 변경사항이 없습니다"}</p>
+          <p className="text-xs text-muted-foreground mt-1">작성하거나 수정한 글이 여기에 표시됩니다.</p>
         </div>
       </div>
     );
@@ -749,7 +789,7 @@ export default function PublishPage() {
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-5">
         {/* Left: Post list */}
         <div className="min-w-0 rounded-lg border border-border/60 p-4 space-y-3">
-          <h3 className="text-sm font-semibold">포스트 선택 (복수 가능)</h3>
+          <h3 className="text-sm font-semibold">발행할 글 선택</h3>
           <div className="relative">
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
             <input

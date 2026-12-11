@@ -102,6 +102,7 @@ function prepareFiles(posts: PublishPost[], sourceRoot: string, targetRoot: stri
     // Add generated files (thumbnails, translations).
     for (const genFile of generatedFiles || []) {
       const safeFile = normalizeGeneratedFile(genFile, sourceRoot);
+      if (safeFile && safeFile === buildContentFilePath(collection, enSlug || "", sourceRoot)?.repoPath) continue;
       if (safeFile && copyRepoFile(safeFile, sourceRoot, targetRoot)) {
         addCommitFile(filesToCommit, safeFile);
       }

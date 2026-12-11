@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import Link from "next/link";
 import {
   Loader2,
   Save,
@@ -162,9 +163,14 @@ export default function EditPage() {
 
   // Auto-save function
   const performAutoSave = useCallback(() => {
-    if (!selectedItem) return;
+    if (!selectedItem || loadingContent || pendingEditDraft || !lastSavedSnapshotRef.current) return;
 
     const key = `admin-edit-draft-${selectedItem.collection}-${selectedItem.slug}`;
+    if (createEditSnapshot(frontmatter, body, editSlug) === lastSavedSnapshotRef.current) {
+      localStorage.removeItem(key);
+      setAutoSaveTime(null);
+      return;
+    }
     const data = {
       frontmatter,
       body,
@@ -178,7 +184,7 @@ export default function EditPage() {
     setAutoSaveTime(
       `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`,
     );
-  }, [selectedItem, frontmatter, body, editSlug]);
+  }, [selectedItem, frontmatter, body, editSlug, loadingContent, pendingEditDraft]);
 
   // Debounced auto-save effect
   useEffect(() => {
@@ -218,8 +224,27 @@ export default function EditPage() {
       fetch("/api/admin/content?file=_taxonomies").then((r) => r.json()),
       fetch("/api/admin/series").then((r) => r.json()),
     ])
-      .then(([contentData, taxData, seriesData]) => {
-        setItems(contentData.items || []);
+      .then(async ([contentData, taxData, seriesData]) => {
+        const contentItems: ContentItem[] = contentData.items || [];
+        await Promise.all(contentItems.map(async (item) => {
+          const key = `admin-edit-draft-${item.collection}-${item.slug}`;
+          const raw = localStorage.getItem(key);
+          if (!raw) return;
+          try {
+            const draft = JSON.parse(raw) as EditDraft;
+            const response = await fetch(`/api/admin/edit?file=${encodeURIComponent(`content/${item.collection}/${item.slug}.mdx`)}`);
+            if (!response.ok) return;
+            const saved = await response.json();
+            if (createEditSnapshot(draft.frontmatter, draft.body, draft.editSlug) ===
+              createEditSnapshot(saved.frontmatter, saved.body, item.slug) &&
+              localStorage.getItem(key) === raw) {
+              localStorage.removeItem(key);
+            }
+          } catch {
+            // 확인할 수 없는 초안은 그대로 보관한다.
+          }
+        }));
+        setItems(contentItems);
         setAllCategories(taxData.categories || []);
         setAllTags(taxData.tags || []);
         setSeriesOptions(seriesData.series || []);
@@ -332,6 +357,7 @@ export default function EditPage() {
       const filePath = `content/${item.collection}/${item.slug}.mdx`;
       const res = await fetch(`/api/admin/edit?file=${encodeURIComponent(filePath)}`);
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "글을 불러오지 못했습니다");
       const serverFrontmatter = data.frontmatter || {};
       const serverBody = data.body !== undefined ? data.body : "";
       lastSavedSnapshotRef.current = createEditSnapshot(serverFrontmatter, serverBody, item.slug);
@@ -349,15 +375,34 @@ export default function EditPage() {
         try {
           const saved = JSON.parse(autoSaveData) as EditDraft;
           if (saved?.body !== undefined && saved?.frontmatter && saved?.savedAt) {
-            setPendingEditDraft(saved);
+            if (createEditSnapshot(saved.frontmatter, saved.body, saved.editSlug) === lastSavedSnapshotRef.current) {
+              localStorage.removeItem(autoSaveKey);
+            } else {
+              setPendingEditDraft(saved);
+            }
           }
         } catch {
           // Ignore malformed draft and keep server data.
         }
       }
-    } catch {}
+    } catch (error) {
+      setSelectedItem(null);
+      setResult({ success: false, message: error instanceof Error ? error.message : "글을 불러오지 못했습니다" });
+    }
     setLoadingContent(false);
   };
+
+  const openedLinkRef = useRef(false);
+  useEffect(() => {
+    if (loading || openedLinkRef.current) return;
+    openedLinkRef.current = true;
+    const file = new URLSearchParams(window.location.search).get("file");
+    if (!file) return;
+    const item = items.find((entry) => `content/${entry.collection}/${entry.slug}.mdx` === file);
+    if (item) void loadContent(item);
+  // 파일 목록을 처음 불러온 뒤 링크를 한 번만 연다.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, items]);
 
   const restorePendingEditDraft = () => {
     if (!pendingEditDraft) return;
@@ -623,6 +668,9 @@ export default function EditPage() {
         <div
           className={`rounded-lg border border-border/60 p-3 space-y-3 ${selectedItem ? "hidden" : ""}`}
         >
+          <Link href="/admin/write" className="inline-flex w-full justify-center rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">
+            새 글 쓰기
+          </Link>
           <div className="relative">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
             <input
@@ -707,9 +755,12 @@ export default function EditPage() {
                           ? "N"
                           : "L"}
                   </span>
-                  <span className="truncate font-medium">{item.title}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[9px] text-muted-foreground">
+                    {item.slug.endsWith("-en") ? "EN" : "KO"}
+                  </span>
                   {hasEditDraft(item) && (
-                    <span className="rounded-full bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-medium text-blue-600 dark:text-blue-400">
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-medium text-blue-600 dark:text-blue-400">
                       임시저장
                     </span>
                   )}
@@ -1115,6 +1166,18 @@ export default function EditPage() {
               </div>
 
               {/* Save */}
+              <Link
+                href={`/admin/publish?file=${encodeURIComponent(`content/${selectedItem.collection}/${selectedItem.slug}.mdx`)}`}
+                onClick={(event) => {
+                  if (hasUnsavedChanges()) {
+                    event.preventDefault();
+                    setResult({ success: false, message: "발행하기 전에 변경사항을 저장하세요" });
+                  }
+                }}
+                className="block rounded-lg border border-border px-4 py-2.5 text-center text-sm font-medium hover:bg-muted"
+              >
+                발행 준비
+              </Link>
               <button
                 onClick={handleSave}
                 disabled={saving}
