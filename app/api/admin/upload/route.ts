@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { uploadAdminImage, type UploadedFile } from "@/lib/admin-upload-storage";
+import { optimizeUploadImage } from "@/lib/admin-image-optimize";
 import {
   buildSafeUploadName,
   validateImageBuffer,
@@ -43,13 +44,14 @@ export async function POST(req: Request) {
         continue;
       }
 
+      const optimized = await optimizeUploadImage(buffer, file.type);
       const timestamp = Date.now();
-      const filename = buildSafeUploadName(timestamp, file.name, file.type);
+      const filename = buildSafeUploadName(timestamp, file.name, optimized.contentType);
       const uploadedFile = await uploadAdminImage({
         filename,
         originalName: file.name,
-        buffer,
-        contentType: file.type,
+        buffer: optimized.buffer,
+        contentType: optimized.contentType,
       });
 
       uploadedFiles.push(uploadedFile);
