@@ -191,12 +191,17 @@ export const mdxComponents = {
     const sizeMatch = alt?.match(/^(\d+)$/);
     const customWidth = sizeMatch ? Number(sizeMatch[1]) : null;
     const displayAlt = customWidth ? "" : alt;
+    const imageSrc = typeof src === "string" ? src : "";
+    // 본문 외부 이미지(imgur · R2 · CloudFront 등)는 원래 CDN 에서 그대로 받는다.
+    // Vercel 이미지 변환 무료 한도(월 5,000회)를 본문 이미지 수백 장이 다 써 버리기 때문.
+    const isRemote = /^https?:\/\//.test(imageSrc);
 
     return (
       <ImageZoom>
         <Image
-          src={typeof src === "string" ? src : ""}
+          src={imageSrc}
           alt={displayAlt}
+          unoptimized={isRemote}
           width={customWidth || 800}
           height={customWidth ? Math.round(customWidth * 0.5) : 400}
           className="rounded-lg my-4"
