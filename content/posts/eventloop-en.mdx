@@ -1,0 +1,195 @@
+---
+title: EventLoop
+date: "Fri Dec 11 2026 00:00:00 GMT+0000 (Coordinated Universal Time)"
+description: 
+categories: []
+tags: []
+author: 이영수
+lang: en
+---
+
+### C10K
+
+> Can a single server handle 10,000 concurrent connections (10K)?
+> - 1999, Dan Kegel
+
+At the time, the architecture was `1 connection = 1 thread (or process)`.
+
+Handling 10,000 connections this way meant:
+
+- 10,000 threads: Since JVM threads map 1:1 to OS threads, each thread requires its own stack memory.
+- Context switching: The more threads there are, the more time the CPU spends switching between them instead of doing work.
+- Mostly idle: A thread remains occupied by each connection waiting for a response, even when there is no data.
+
+The problem was that every connection waiting for data needed its own thread.
+-> This led to the EventLoop-based approach.
+
+## EventLoop
+
+> EventLoop is not a Java-only concept.
+> Node.js, Redis, Nginx, and others use the same structure.
+
+It is a loop that repeatedly `waits for events -> retrieves and processes them -> waits again`.
+Usually, one thread runs one such loop.
+
+```java
+while (true) {
+    events = 이벤트가 올 때까지 기다린다
+    for (event : events) {
+        그 이벤트에 맞는 처리(핸들러)를 실행한다
+    }
+}
+```
+
+- Event source: Where information about what happened comes from
+- Handler: Code that runs for each event
+- Loop: Repeats `wait -> retrieve -> execute` endlessly
+
+One thing to keep in mind is that handlers should be `short` and `should not wait`.
+If a handler takes a long time, the entire loop stops, delaying the next events as well.
+
+### Socket
+
+A socket is a communication endpoint created by the OS.
+The application does not handle network logic directly; it only writes to and reads from the socket. (The kernel handles the actual transmission.)
+
+- `client IP:port` - `server IP:port`
+- Receive buffer: Where data sent by the other side arrives and accumulates
+- Send buffer: Where data to be sent is stored for the kernel to transmit
+
+- Connection states: LISTEN, ESTABLISHED, CLOSE_WAIT
+
+> An application handles this socket only by its number (file descriptor).
+> Linux represents files, sockets, and I/O with numbers.
+
+- read: An API for retrieving data from the receive buffer. If it is empty, the call waits until data arrives.
+- write: An API for placing data in the send buffer. If it is full, the call waits until space becomes available.
+
+A typical server has two kinds of sockets:
+
+- listen socket: One per port. It only accepts new connections.
+- connected socket: A new one is created each time `accept()` is called. It exchanges actual data with one client.
+
+### epoll
+
+`select()` and `poll()` allowed one thread to monitor multiple sockets.
+However, each call passed the entire socket list to the kernel, which then scanned the whole list to find the sockets that were ready.
+
+-> epoll is a Linux kernel feature that solves this problem.
+
+- `epoll_create()`: Creates a list to monitor inside the kernel.
+- `epoll_ctl()`: Registers a socket with the list once.
+- `epoll_wait()`: Sleeps until a socket is ready, then returns only the ready sockets.
+
+When data arrives and accumulates in a receive buffer, the kernel adds that socket to the `ready` list and wakes the sleeping thread.
+-> Regardless of the number of connections, it retrieves only the ready ones.
+
+> The thread sleeps inside a System Call, and the kernel wakes it up.
+
+#### Selector
+
+In Java, epoll is not called directly; it is wrapped and used through Selector.
+
+- `epoll_create()` -> `Selector.open()`
+- `epoll_ctl()` -> `channel.register(selector, OP_READ)`
+- `epoll_wait()` -> `selector.select()`
+
+Selector manages each registered entry as a SelectionKey.
+
+```java
+// epoll_create
+Selector selector = Selector.open();
+
+ServerSocketChannel server = ServerSocketChannel.open();
+server.bind(new InetSocketAddress(8080));
+server.configureBlocking(false);
+
+// epoll_ctl - "새 연결 오면 알려줘"
+server.register(selector, SelectionKey.OP_ACCEPT);
+
+while (true) {
+    // epoll_wait - 준비된 게 없으면 잠든다
+    selector.select();
+
+    Iterator<SelectionKey> it = selector.selectedKeys().iterator();
+    while (it.hasNext()) {
+        SelectionKey key = it.next();
+        ...
+
+        if (key.isAcceptable()) {
+            SocketChannel client = server.accept();
+            client.configureBlocking(false);
+            // epoll_ctl - "읽을 거 오면 알려줘"
+            client.register(selector, SelectionKey.OP_READ, ByteBuffer.allocate(1024));
+
+        } else if (key.isReadable()) {
+            SocketChannel client = (SocketChannel) key.channel();
+            ByteBuffer buf = (ByteBuffer) key.attachment();
+
+            // 수신 버퍼에 있는 만큼만 읽는다
+            int n = client.read(buf);
+            ...
+        }
+    }
+}
+```
+
+> This may not work as-is. Code not needed for the explanation has been omitted.
+
+It waits only in `select()`. After that, `accept()` and `read()` do not block because data is already available.
+### EventLoop in Java
+
+In Java, you usually do not implement an EventLoop yourself. Netty is commonly used.
+(Spring Webflux also runs on top of Netty.)
+
+#### Netty
+
+- 1 EventLoop = 1 thread + 1 Selector
+- Boss EventLoop: Only handles accepting new connections (`OP_ACCEPT`)
+- Worker EventLoop: Handles reading from and writing to connected sockets (`OP_READ`)
+	- Usually, the number of CPU cores
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/11/cb7c08a5ea825322629a31f2dd06fd9c.png)
+
+1. Establish a TCP connection between the browser and the server.
+2. The Boss accepts the connection from the `listen socket` and assigns the `connected socket` to one of the Workers.
+3. The Worker registers the socket with its Selector.
+4. When request data arrives, `select()` wakes up and retrieves the ready socket.
+5. The same Worker thread reads the request and runs the pipeline.
+6. When waiting for I/O, it does not wait idly; it processes another event.
+7. The response is sent over the same connection.
+
+-> A thread does not hold on to a single request until it is finished. While waiting, it keeps handling other connections!
+
+##### vs Tomcat?
+
+Tomcat also uses Selector (epoll) internally starting with its NIO Connector.
+It keeps idle connections open without assigning a thread to each one.
+
+-> But the component that handles work after a connection is established differs from Netty.
+
+|          | Tomcat NIO                    | Netty                                |
+| -------- | ----------------------------- | ------------------------------------ |
+| Accepting connections | Acceptor                      | Boss EventLoop                       |
+| Detecting readable sockets | Poller (Selector)             | Worker EventLoop (Selector)          |
+| Handling requests | Delegates to a worker thread pool | The Worker thread that detected it handles it directly |
+
+- Phase 1 - Before data arrives (the connection is open, but there is nothing to do)
+	- Tomcat: The Poller monitors multiple connections together -> no thread per connection
+	- Netty: A Worker monitors multiple connections together -> no thread per connection
+- Phase 2 - While handling a request (running logic, waiting for a DB or API)
+	- Tomcat: One worker thread (separate from the Poller) holds on to the request until it is finished.
+	- Netty: The Worker thread that was monitoring the connection handles it directly, and switches to another connection when it needs to wait.
+
+-> Phase 1 is the same, but Phase 2 differs. The number of requests being processed concurrently is limited by the number of worker threads.
+##### Blocking
+
+A single thread handles multiple connections, so if the thread blocks, all the connections it is handling are blocked.
+
+JDBC is a typical example.
+
+- JDBC works by having the thread that sent a query wait until the result arrives.
+- If you use it directly in an EventLoop, the entire loop stops while waiting for the DB response!
+
+-> Use a non-blocking driver, or
+run the work on a separate thread (`Schedulers.boundedElastic()`).
