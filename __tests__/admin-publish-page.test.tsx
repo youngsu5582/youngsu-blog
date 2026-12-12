@@ -289,6 +289,15 @@ describe("Admin publish page", () => {
     expect(screen.getByText("커밋 대상: content/posts/new-post.mdx")).toBeTruthy();
   });
 
+  it("발행 요약은 영어 번역 선택에 따라 실제 대상 파일을 표시한다", async () => {
+    render(<PublishPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /번역 있는 글/ }));
+    const summary = screen.getByRole("region", { name: "발행 dry-run 요약" });
+    expect(within(summary).getByText("영어 번역: content/posts/translated-post-en.mdx")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/영어 번역 포함/));
+    expect(within(summary).queryByText("영어 번역: content/posts/translated-post-en.mdx")).toBeNull();
+  });
+
   it("push 실패를 성공으로 표시하지 않고 선택한 포스트를 유지한다", async () => {
     publishResponse = new Response(JSON.stringify({
       success: false,

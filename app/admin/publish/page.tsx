@@ -1372,12 +1372,15 @@ export default function PublishPage() {
                 <p>실행 방식: {getPublishActionLabel(mode, autoPush, targetPrNumber)}</p>
                 <p>선택한 포스트 {selectedPosts.size}개</p>
                 <div className="space-y-1 text-muted-foreground">
-                  {Array.from(selectedPosts.values()).map(({ post }) => {
-                    const generated = generatedFiles.get(post.filePath) || [];
+                  {Array.from(selectedPosts.values()).map(({ post, includeEn, frontmatter }) => {
+                    const generated = (generatedFiles.get(post.filePath) || []).filter((file) => file !== post.enFilePath);
+                    const thumbnail = frontmatter.image?.startsWith("/") ? `public${frontmatter.image}` : null;
                     return (
                       <div key={post.filePath} className="space-y-0.5">
                         <p>커밋 대상: {post.filePath}</p>
+                        {includeEn && post.enFilePath && <p>영어 번역: {post.enFilePath}</p>}
                         {generated.length > 0 && <p>생성 파일: {generated.join(", ")}</p>}
+                        {thumbnail && !generated.includes(thumbnail) && <p>썸네일: {thumbnail}</p>}
                       </div>
                     );
                   })}
