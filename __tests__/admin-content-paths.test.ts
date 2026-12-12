@@ -36,6 +36,11 @@ describe("admin content path helpers", () => {
     expect(buildContentFilePath("posts", "../outside")).toBeNull();
   });
 
+  it("does not build nested content paths that public routes cannot serve", () => {
+    expect(buildContentFilePath("posts", "series/part-1")).toBeNull();
+    expect(buildContentFilePath("notes", "a/b", BLOG_REPO_ROOT, ".md")).toBeNull();
+  });
+
   it("normalizes repo relative paths without allowing traversal or absolute paths", () => {
     expect(normalizeRepoRelativePath("./content/posts/a.mdx")).toBe("content/posts/a.mdx");
     expect(normalizeRepoRelativePath("content\\posts\\a.mdx")).toBe("content/posts/a.mdx");
