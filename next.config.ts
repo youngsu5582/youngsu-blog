@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { siteConfig } from "./config/site";
+import contentRedirects from "./config/content-redirects.json";
 
 const tagPath = (tag: string) => `/tags/${encodeURIComponent(tag)}`;
 
@@ -15,6 +16,7 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
+      ...contentRedirects.map((redirect: { source: string; destination: string }) => ({ ...redirect, permanent: true })),
       // Preserve links from the previous English-prefixed route structure.
       { source: "/en", destination: "/posts?lang=en", permanent: true },
       { source: "/en/page4", destination: "/posts?lang=en&page=4", permanent: true },

@@ -1,15 +1,14 @@
 import { NextResponse } from "next/server";
-import fs from "fs";
-import matter from "gray-matter";
 import { executeAi, getAvailableProviders, type AiProvider } from "@/lib/ai-provider";
-import { resolveRepoFilePath } from "@/lib/admin-content-paths";
-import { collectionOf, loadSuggestVocabulary } from "@/lib/suggest-vocabulary";
+import { loadAiSource } from "@/lib/admin-ai-source";
+import { loadSuggestVocabulary } from "@/lib/suggest-vocabulary";
 import { formatTagList, refineSuggestion, SUGGEST_RULES } from "@/lib/taxonomy-vocabulary";
 import { submitWorkbenchTemplate } from "@/lib/workbench";
 import { WORKBENCH_TEMPLATES } from "@/lib/workbench-templates";
 
 export async function POST(req: Request) {
-  const { filePath, provider } = await req.json();
+  const body = await req.json();
+  const { provider } = body;
 
   // Check for available AI providers
   const availableProviders = getAvailableProviders();
@@ -43,17 +42,14 @@ export async function POST(req: Request) {
     selectedProvider = firstAvailable.id;
   }
 
-  // Read post content
-  const resolved = typeof filePath === "string" ? resolveRepoFilePath(filePath, ["content/"]) : null;
-  if (!resolved || !fs.existsSync(resolved.absPath)) {
-    return NextResponse.json({ error: "파일을 찾을 수 없습니다" }, { status: 404 });
+  // 편집 중인 내용을 보냈으면 그것을, 아니면 저장된 파일을 읽는다.
+  const loaded = loadAiSource(body);
+  if (!loaded.ok) {
+    return NextResponse.json({ error: loaded.error }, { status: loaded.status });
   }
-
-  const raw = fs.readFileSync(resolved.absPath, "utf-8");
-  const { content, data } = matter(raw);
+  const { content, data, collection } = loaded.source;
   const truncatedContent = content.substring(0, 3000); // Limit for API
   // 화면이 보낸 목록은 표기가 섞여 있어 쓰지 않는다. 정본 카테고리와 자주 쓰는 태그(정본으로 모은 횟수)를 보낸다.
-  const collection = collectionOf(resolved.repoPath);
   const vocabulary = loadSuggestVocabulary(collection);
   const categoryList = vocabulary.categories.join(", ");
   const tagList = formatTagList(vocabulary.frequentTags);

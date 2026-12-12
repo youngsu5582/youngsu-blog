@@ -31,14 +31,14 @@ export function TagInput({ label, values, suggestions, onChange }: TagInputProps
     (s) => s.toLowerCase().includes(input.toLowerCase()) && !values.includes(s)
   );
 
-  const addTag = (tag: string) => {
+  const addTag = (tag: string, focus = true) => {
     const trimmed = tag.trim();
     if (trimmed && !values.includes(trimmed)) {
       onChange([...values, trimmed]);
     }
     setInput("");
     setShowSuggestions(false);
-    inputRef.current?.focus();
+    if (focus) inputRef.current?.focus();
   };
 
   const removeTag = (tag: string) => {
@@ -163,19 +163,23 @@ export function TagInput({ label, values, suggestions, onChange }: TagInputProps
                 onDragStart={(e) => handleDragStart(e, index)}
                 onDragEnd={endDragging}
                 onDragEnter={() => setDragOverIndex(index)}
-                onDragLeave={() => setDragOverIndex(null)}
-                onDragOver={(e) => e.preventDefault()}
+                onDragLeave={(e) => {
+                  // 칩 안의 글자 · 버튼으로 옮겨 가도 칩에 dragleave 가 온다. 칩 밖으로 나갈 때만 표시를 지운다.
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverIndex(null);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  // relatedTarget 을 안 주는 브라우저에서 잘못 지워져도, 커서가 칩 위에 있는 동안 다시 표시한다.
+                  if (dragOverIndex !== index) setDragOverIndex(index);
+                }}
                 onDrop={(e) => handleDrop(e, index)}
                 aria-label={`${tag} 태그`}
                 className={`relative inline-flex cursor-grab items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 transition-all active:cursor-grabbing ${
                   draggedIndex === index ? "opacity-50" : ""
                 } ${dragOverIndex === index && draggedIndex !== index ? "ring-2 ring-primary/60 ring-offset-1" : ""}`}
               >
-                {dragOverIndex === index && draggedIndex !== index && (
-                  <span className="absolute -top-5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-medium text-primary-foreground shadow-sm">
-                    여기에 놓기
-                  </span>
-                )}
+                {/* 놓을 자리는 테두리(ring)로 보인다. 칩 위에 띄운 글씨는 줄 간격(6px)보다 높아 윗줄 칩을 가려서 화면 낭독용으로만 둔다. */}
+                {dragOverIndex === index && draggedIndex !== index && <span className="sr-only">여기에 놓기</span>}
                 <button
                   type="button"
                   aria-label={`${tag} 태그 드래그`}
@@ -228,7 +232,10 @@ export function TagInput({ label, values, suggestions, onChange }: TagInputProps
             value={input}
             onChange={(e) => { setInput(e.target.value); setShowSuggestions(true); }}
             onFocus={() => setShowSuggestions(true)}
-            onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+            onBlur={() => {
+              if (input.trim()) addTag(input, false);
+              setTimeout(() => setShowSuggestions(false), 200);
+            }}
             onKeyDown={handleKeyDown}
             placeholder={values.length === 0 ? "입력 또는 선택..." : ""}
             className="flex-1 min-w-[80px] text-sm bg-transparent outline-none"

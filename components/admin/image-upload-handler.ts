@@ -46,8 +46,11 @@ function insertImageMarkdown(
   end: number
 ) {
   const imageMarkdown = `![image](${imageUrl})`;
-  const newText = originalValue.substring(0, start) + imageMarkdown + originalValue.substring(end);
-  const newCursorPos = start + imageMarkdown.length;
+  const currentValue = options.onContentChange ? textarea.value : originalValue;
+  const insertionStart = currentValue === originalValue ? start : textarea.selectionStart;
+  const insertionEnd = currentValue === originalValue ? end : insertionStart;
+  const newText = currentValue.substring(0, insertionStart) + imageMarkdown + currentValue.substring(insertionEnd);
+  const newCursorPos = insertionStart + imageMarkdown.length;
 
   if (options.onContentChange) {
     options.onContentChange(newText);

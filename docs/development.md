@@ -167,6 +167,37 @@ Admin 버튼 → 블로그 API 라우트 ──(서비스 키)──▶ 워크�
 3. 같은 값으로 `pnpm workbench:sync` 를 한 번 실행한다 — 템플릿이 키의 서비스에 만들어진다.
 4. Admin 을 다시 띄우고, 설정 화면에서 두 값이 설정됨으로 보이는지 확인한다.
 
+### 어디서 부르나
+
+- `/admin/publish` — 발행 목록의 글. PR 에 올린 글도 목록에 남아 계속 부를 수 있다.
+- `/admin/edit` · `/admin/write` — 편집 화면 위의 **워크벤치 AI** 패널(`components/admin/workbench-panel.tsx`).
+  저장된 파일이 아니라 **지금 편집 중인 내용**을 보낸다. 그래서 저장 전 새 글, 공개된 글, PR 에 올라간 글 어디서든 된다.
+  영어 번역 저장만은 한국어 글이 한 번 저장돼 있어야 한다(번역 파일을 그 옆에 만든다).
+- `/admin/translate` · `/admin/thumbnail` — 한 기능만 쓰는 화면.
+
+AI 라우트는 `filePath` 만 오면 파일을, `frontmatter` · `content` 가 같이 오면 그 내용을 읽는다(`lib/admin-ai-source.ts`). 경로는 어느 쪽이든 `content/` 아래만 받는다.
+
+## 발행 PR 이어서 고치기
+
+발행 화면에서 PR 을 만든 뒤에도 같은 PR 에 계속 커밋한다. 새 PR 을 또 만들지 않는다.
+
+```
+편집 · 워크벤치로 고침 ─▶ Admin checkout 파일 ─▶ 발행 화면 '기존 PR 에 커밋'
+                                                   └▶ origin/publish/* 위 임시 worktree 에 복사 · 커밋 ─▶ push HEAD:refs/heads/publish/*
+GitHub 웹 · 다른 곳에서 고친 PR ─▶ '열린 발행 PR' 카드의 'PR 에서 가져오기' ─▶ Admin checkout 파일을 PR 버전으로 덮어씀
+```
+
+- 글 목록에 `PR #번호` 배지가 붙는다. 그 글을 고르면 발행 방식이 **기존 PR 에 커밋**으로 바뀌고 그 PR 이 골라진다.
+- 화면은 PR 번호만 보낸다. 서버가 `gh pr view` 로 다시 읽어 **열려 있고 · base 가 main 이고 · 같은 저장소의 `publish/*` 브랜치**일 때만 푸시한다.
+- force push 는 하지 않는다. 그 사이 PR 브랜치가 바뀌었으면 한 번 rebase 해 다시 푸시하고, 그래도 안 되면 실패로 알린다 → 'PR 에서 가져오기' 로 맞춘 뒤 다시 한다.
+- **PR 쪽 변경 감지**: Admin 이 PR 을 만들거나 · 커밋을 더하거나 · PR 에서 가져올 때 그 시점 PR 파일의 blob 을 기준선으로 남긴다(`.git/admin-publish-pr-baselines.json`, 커밋되지 않음). 다음 커밋 때 PR 의 파일이 기준선과 다르면(=GitHub 웹 등에서 고침) 푸시하지 않고 409 와 파일 목록을 돌려준다. 화면에서 'PR 의 수정을 덮어쓰고 커밋' 을 누르면 그 파일들만 덮어써도 된다고 보내 다시 커밋한다. 덮어쓰지 않으려면 'PR 에서 가져오기' 로 맞춘 뒤 다시 고친다.
+  - 기준선이 없는 PR(이 기능 전에 만든 PR · 기록 삭제)은 Admin checkout 의 HEAD 파일과 비교한다. PR 이 건드리지 않은 글 · 새 글은 그대로 통과하고, PR 이 바꾼 글은 확인을 받는다.
+  - `config/content-redirects.json` 은 PR 쪽 내용과 합쳐 다시 쓰므로 검사하지 않는다.
+- PR 과 달라진 게 없으면 빈 커밋을 만들지 않는다. 커밋은 머지 때 squash 로 합친다.
+- '열린 발행 PR' 카드에서 PR 제목 · 본문을 고칠 수 있다(`gh pr edit`).
+- 관련 코드: `lib/publish-pr.ts`, `lib/publish-pr-baseline.ts`, `app/api/admin/publish/route.ts`(`mode: "pr-update"`), `app/api/admin/publish/prs/**`.
+- 글 slug 에는 `/` 를 쓸 수 없다. 공개 라우트(`/posts/[slug]` 등)가 한 단계 주소만 만들기 때문에, Admin 은 하위 폴더 글을 만들지 않는다(`buildContentFilePath`). 직접 만든 하위 폴더 글은 이동 · 발행 단계에서도 막는다.
+
 ## 콘텐츠 관리
 
 ### 새 포스트 작성
@@ -290,9 +321,9 @@ pnpm blog:translate <file>    # Google Translate 기반 번역
 | 페이지 | 기능 |
 |--------|------|
 | `/admin` | 대시보드 — 포스트 현황, SEO 점검, 이미지 업로드 |
-| `/admin/publish` | 발행 — 메타데이터 편집 + AI 제안 + PR 생성/직접 커밋 + 다중 선택 |
-| `/admin/write` | 간편 작성기 — 마크다운 에디터 + 미리보기 + 자동 저장 + 다중 드래프트 |
-| `/admin/edit` | 콘텐츠 편집 — 검색 + slug 변경 + 컬렉션 이동 |
+| `/admin/publish` | 발행 — 메타데이터 편집 + AI 제안 + PR 생성/기존 PR 에 커밋/직접 커밋 + 다중 선택 + 열린 발행 PR 관리 |
+| `/admin/write` | 간편 작성기 — 마크다운 에디터 + 미리보기 + 자동 저장 + 다중 드래프트 + 워크벤치 AI |
+| `/admin/edit` | 콘텐츠 편집 — 검색 + slug 변경 + 컬렉션 이동 + 워크벤치 AI |
 | `/admin/preview` | 미리보기 — iframe 기반 콘텐츠 미리보기 |
 | `/admin/activities` | 활동 관리 — CRUD + 다국어 + 좌표 + 이미지 업로드 |
 | `/admin/bulk-edit` | 일괄 수정 — 여러 포스트 태그/카테고리 변경 |

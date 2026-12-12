@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
+import { createHash } from "crypto";
 import { serializeFrontmatter } from "@/lib/frontmatter";
 import { buildContentFilePath } from "@/lib/admin-content-paths";
 import { buildSeriesFrontmatter, validateSeriesAssignment } from "@/lib/admin-series";
@@ -43,7 +44,12 @@ export async function POST(req: NextRequest) {
     const safePath = buildContentFilePath(targetCollection, slug);
     if (!safePath) {
       return NextResponse.json(
-        { success: false, error: "허용되지 않는 collection 또는 slug입니다" },
+        {
+          success: false,
+          error: typeof slug === "string" && slug.includes("/")
+            ? "slug에 '/'를 쓸 수 없습니다. 하위 폴더 글은 공개 주소를 만들 수 없습니다"
+            : "허용되지 않는 collection 또는 slug입니다",
+        },
         { status: 400 },
       );
     }
@@ -116,6 +122,7 @@ export async function POST(req: NextRequest) {
       success: true,
       filePath: `content/${targetCollection}/${slug}.mdx`,
       slug,
+      revision: createHash("sha256").update(output).digest("hex"),
     });
   } catch (error) {
     console.error("Write error:", error);

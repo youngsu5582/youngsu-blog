@@ -65,6 +65,26 @@ describe("Admin edit page", () => {
     localStorage.clear();
   });
 
+  it("저장된 글을 열고 돌아가도 새 임시저장을 만들지 않는다", async () => {
+    render(<EditPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /긴 글 테스트/ }));
+    await screen.findByPlaceholderText("마크다운으로 작성하세요...");
+    fireEvent.click(screen.getByRole("button", { name: /목록으로/ }));
+    expect(localStorage.getItem("admin-edit-draft-posts-long-post")).toBeNull();
+  });
+
+  it("파일과 같은 기존 임시저장은 목록에서 정리한다", async () => {
+    localStorage.setItem("admin-edit-draft-posts-long-post", JSON.stringify({
+      frontmatter: content.frontmatter,
+      body: content.body,
+      editSlug: "long-post",
+      savedAt: "2026-12-31T00:00:00.000Z",
+    }));
+    render(<EditPage />);
+    await screen.findByRole("button", { name: /긴 글 테스트/ });
+    expect(localStorage.getItem("admin-edit-draft-posts-long-post")).toBeNull();
+  });
+
   it("긴 글 편집 중에도 상단 작업 바에서 저장과 미리보기를 바로 조작할 수 있다", async () => {
     render(<EditPage />);
 

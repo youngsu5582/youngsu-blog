@@ -26,11 +26,13 @@ export function buildContentFilePath(
   collection: string,
   slug: string,
   repoRoot: string = BLOG_REPO_ROOT,
+  extension: ".mdx" | ".md" = ".mdx",
 ): { contentDir: string; absPath: string; repoPath: string } | null {
+  // 공개 라우트(`/posts/[slug]` 등)는 한 단계 주소만 만든다. 하위 폴더 글은 공개할 수 없으므로 만들지 않는다.
   if (!isAllowedCollection(collection) || !isValidSlug(slug)) return null;
 
   const resolvedRepoRoot = path.resolve(repoRoot);
-  const repoPath = `content/${collection}/${slug}.mdx`;
+  const repoPath = `content/${collection}/${slug}${extension}`;
   const root = path.resolve(resolvedRepoRoot, "content");
   const absPath = path.resolve(resolvedRepoRoot, repoPath);
   if (!absPath.startsWith(root + path.sep)) return null;

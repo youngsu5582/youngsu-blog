@@ -1,19 +1,14 @@
 import { NextResponse } from "next/server";
-import fs from "fs";
-import matter from "gray-matter";
 import { executeAi, getAvailableProviders, type AiProvider } from "@/lib/ai-provider";
-import { resolveRepoFilePath } from "@/lib/admin-content-paths";
+import { loadAiSource } from "@/lib/admin-ai-source";
 import { buildAiReviewPrompt } from "@/lib/admin-ai-review-prompt";
 import { submitWorkbenchTemplate } from "@/lib/workbench";
 import { WORKBENCH_TEMPLATES } from "@/lib/workbench-templates";
 
 export async function POST(req: Request) {
   try {
-    const { filePath, provider } = await req.json();
-
-    if (!filePath) {
-      return NextResponse.json({ error: "filePath가 필요합니다" }, { status: 400 });
-    }
+    const body = await req.json();
+    const { provider } = body;
 
     const availableProviders = getAvailableProviders();
     let selectedProvider: AiProvider;
@@ -32,13 +27,12 @@ export async function POST(req: Request) {
       selectedProvider = first.id;
     }
 
-    const resolved = typeof filePath === "string" ? resolveRepoFilePath(filePath, ["content/"]) : null;
-    if (!resolved || !fs.existsSync(resolved.absPath)) {
-      return NextResponse.json({ error: "파일을 찾을 수 없습니다" }, { status: 404 });
+    // 편집 중인 내용을 보냈으면 그것을, 아니면 저장된 파일을 읽는다.
+    const loaded = loadAiSource(body);
+    if (!loaded.ok) {
+      return NextResponse.json({ error: loaded.error }, { status: loaded.status });
     }
-
-    const raw = fs.readFileSync(resolved.absPath, "utf-8");
-    const { data, content } = matter(raw);
+    const { data, content } = loaded.source;
 
     if (selectedProvider === "workbench") {
       const jobUuid = await submitWorkbenchTemplate(WORKBENCH_TEMPLATES.review.name, {

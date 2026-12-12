@@ -83,6 +83,7 @@ export async function POST(req: Request) {
     }
 
     const enFrontmatter: Record<string, unknown> = {
+      ...(fileExists ? matter(fs.readFileSync(enFile.absPath, "utf-8")).data : {}),
       title,
       date: originalFrontmatter.date,
       description: typeof description === "string" ? description : "",

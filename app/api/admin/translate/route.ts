@@ -1,33 +1,27 @@
 import { NextResponse } from "next/server";
-import fs from "fs";
-import matter from "gray-matter";
 import { executeAi, type AiProvider } from "@/lib/ai-provider";
-import { resolveRepoFilePath } from "@/lib/admin-content-paths";
+import { loadAiSource } from "@/lib/admin-ai-source";
 import { submitWorkbenchTemplate } from "@/lib/workbench";
 import { WORKBENCH_TEMPLATES } from "@/lib/workbench-templates";
 
 export async function POST(req: Request) {
   try {
-    const { filePath, provider } = await req.json();
+    const body = await req.json();
+    const { provider } = body;
 
-    if (!filePath || !provider) {
+    if (!provider) {
       return NextResponse.json(
-        { success: false, error: "filePath와 provider는 필수입니다" },
+        { success: false, error: "provider는 필수입니다" },
         { status: 400 }
       );
     }
 
-    const resolved = typeof filePath === "string" ? resolveRepoFilePath(filePath, ["content/"]) : null;
-    if (!resolved || !fs.existsSync(resolved.absPath)) {
-      return NextResponse.json(
-        { success: false, error: "파일을 찾을 수 없습니다" },
-        { status: 404 }
-      );
+    // 편집 중인 한국어 글을 보냈으면 그것을, 아니면 저장된 파일을 읽는다.
+    const loaded = loadAiSource(body);
+    if (!loaded.ok) {
+      return NextResponse.json({ success: false, error: loaded.error }, { status: loaded.status });
     }
-
-    // Read Korean MDX file
-    const raw = fs.readFileSync(resolved.absPath, "utf-8");
-    const { data: frontmatter, content } = matter(raw);
+    const { data: frontmatter, content } = loaded.source;
 
     if (provider === "workbench") {
       const jobUuid = await submitWorkbenchTemplate(WORKBENCH_TEMPLATES.translate.name, {

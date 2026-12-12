@@ -9,12 +9,20 @@ const routes = [
 ];
 
 describe("admin AI route content path safety", () => {
-  it.each(routes)("%s resolves content files through shared repo path validation", (route) => {
+  it.each(routes)("%s reads posts only through the shared loader", (route) => {
     const source = fs.readFileSync(route, "utf-8");
+
+    expect(source).toContain("loadAiSource(body)");
+    expect(source).not.toContain("path.join(process.cwd(), filePath)");
+    expect(source).not.toContain("import path from \"path\"");
+    expect(source).not.toContain("readFileSync");
+  });
+
+  it("the shared loader resolves content files through repo path validation", () => {
+    const source = fs.readFileSync("lib/admin-ai-source.ts", "utf-8");
 
     expect(source).toContain("resolveRepoFilePath");
     expect(source).toContain("[\"content/\"]");
-    expect(source).not.toContain("path.join(process.cwd(), filePath)");
     expect(source).not.toContain("import path from \"path\"");
   });
 });

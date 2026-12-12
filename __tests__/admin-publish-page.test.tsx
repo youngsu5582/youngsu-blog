@@ -32,12 +32,24 @@ const posts = [
   },
 ];
 
+const openPr = {
+  number: 58,
+  title: "docs: '번역 있는 글' 발행",
+  body: "- 번역 있는 글",
+  url: "https://github.com/owner/repo/pull/58",
+  branch: "publish/2026-11-29-translated-post-044911",
+  files: ["content/posts/translated-post.mdx", "public/assets/img/thumbnail/translated-post.png"],
+  updatedAt: "2026-11-29T04:49:11Z",
+};
+
 describe("Admin publish page", () => {
   let publishResponse: Response | null;
+  let openPrs: unknown[];
 
   beforeEach(() => {
     localStorage.clear();
     publishResponse = null;
+    openPrs = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -45,6 +57,12 @@ describe("Admin publish page", () => {
 
         if (url === "/api/admin/posts") {
           return Promise.resolve(new Response(JSON.stringify({ posts, categories: ["Blog"], tags: ["admin"] }), { status: 200 }));
+        }
+        if (url.startsWith("/api/admin/edit?file=")) {
+          return Promise.resolve(new Response(JSON.stringify({ frontmatter: { title: "새 글", categories: ["Blog"], tags: ["admin"] }, body: "본문" }), { status: 200 }));
+        }
+        if (url === "/api/admin/edit" && init?.method === "POST") {
+          return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }));
         }
 
         if (url === "/api/admin/ai/providers") {
@@ -99,6 +117,10 @@ describe("Admin publish page", () => {
           return Promise.resolve(new Response(JSON.stringify({ models: [] }), { status: 200 }));
         }
 
+        if (url === "/api/admin/publish/prs") {
+          return Promise.resolve(new Response(JSON.stringify({ success: true, prs: openPrs }), { status: 200 }));
+        }
+
         if (url === "/api/admin/publish" && init?.method === "POST") {
           return Promise.resolve(publishResponse || new Response(JSON.stringify({}), { status: 200 }));
         }
@@ -147,8 +169,11 @@ describe("Admin publish page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "제안 적용" }));
 
-    expect(screen.getByDisplayValue("AI 설명")).toBeTruthy();
+    expect(await screen.findByDisplayValue("AI 설명")).toBeTruthy();
     expect(screen.getByText("ai-tag")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("checkbox")[0]);
+    fireEvent.click(screen.getByRole("button", { name: /새 글/ }));
+    expect(screen.getByDisplayValue("AI 설명")).toBeTruthy();
   });
 
   it("AI 제안의 새 태그와 목록에 없어 뺀 카테고리를 diff 에서 알린다", async () => {
@@ -264,6 +289,15 @@ describe("Admin publish page", () => {
     expect(screen.getByText("커밋 대상: content/posts/new-post.mdx")).toBeTruthy();
   });
 
+  it("발행 요약은 영어 번역 선택에 따라 실제 대상 파일을 표시한다", async () => {
+    render(<PublishPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /번역 있는 글/ }));
+    const summary = screen.getByRole("region", { name: "발행 dry-run 요약" });
+    expect(within(summary).getByText("영어 번역: content/posts/translated-post-en.mdx")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/영어 번역 포함/));
+    expect(within(summary).queryByText("영어 번역: content/posts/translated-post-en.mdx")).toBeNull();
+  });
+
   it("push 실패를 성공으로 표시하지 않고 선택한 포스트를 유지한다", async () => {
     publishResponse = new Response(JSON.stringify({
       success: false,
@@ -282,5 +316,71 @@ describe("Admin publish page", () => {
 
     expect(await screen.findByText(/커밋은 생성됐지만 origin\/main 푸시에 실패했습니다/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /새 글/ })).toBeTruthy();
+  });
+  it("열린 PR 이 없으면 '기존 PR 에 커밋' 을 고를 수 없다", async () => {
+    render(<PublishPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /새 글/ }));
+
+    expect((screen.getByRole("button", { name: /기존 PR 에 커밋/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("region", { name: "열린 발행 PR" })).toBeNull();
+  });
+
+  it("이미 PR 에 올라간 글은 배지를 달고, 고르면 그 PR 에 커밋하는 방식이 기본이 된다", async () => {
+    openPrs = [openPr];
+    publishResponse = new Response(JSON.stringify({
+      success: true, mode: "pr-update", changed: true, hash: "def5678", prNumber: 58, prUrl: openPr.url, branch: openPr.branch, files: [],
+    }), { status: 200 });
+
+    render(<PublishPage />);
+
+    expect(await screen.findByText("PR #58")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /번역 있는 글/ }));
+
+    expect((screen.getByLabelText("커밋을 더할 PR") as HTMLSelectElement).value).toBe("58");
+    expect(screen.getByText("실행 방식: 열린 PR #58 브랜치에 커밋을 더해 푸시 (force 없음)")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /PR #58 에 커밋/ }));
+    fireEvent.click(screen.getByRole("button", { name: "확인" }));
+
+    expect(await screen.findByText(/PR #58 에 커밋을 더했습니다 \(def5678\)/)).toBeTruthy();
+    const publishCall = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.find(([url]) => url === "/api/admin/publish");
+    const body = JSON.parse(String(publishCall?.[1]?.body));
+    expect(body).toMatchObject({ mode: "pr-update", prNumber: 58 });
+    // PR 에 올린 글은 목록에 남아 계속 고칠 수 있다.
+    expect(screen.getByRole("button", { name: /번역 있는 글/ })).toBeTruthy();
+  });
+
+  it("PR 이 열린 글로 새 PR 을 고르면 경고한다", async () => {
+    openPrs = [openPr];
+    render(<PublishPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /번역 있는 글/ }));
+    fireEvent.click(screen.getByRole("button", { name: /PR 생성/ }));
+
+    expect(screen.getByText(/선택한 글이 이미 열린 PR #58 에 올라가 있습니다/)).toBeTruthy();
+  });
+
+  it("PR 에서 가져오기는 덮어쓰기를 확인받은 뒤 부른다", async () => {
+    openPrs = [openPr];
+    const base = fetch as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/admin/publish/prs/58/pull" && init?.method === "POST") {
+        return Promise.resolve(new Response(JSON.stringify({
+          success: true, prNumber: 58, written: ["content/posts/translated-post.mdx"], unchanged: [], skipped: [],
+        }), { status: 200 }));
+      }
+      return base(input, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<PublishPage />);
+    const panel = await screen.findByRole("region", { name: "열린 발행 PR" });
+    fireEvent.click(within(panel).getByRole("button", { name: /PR 에서 가져오기/ }));
+
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/admin/publish/prs/58/pull")).toBe(false);
+    expect(within(panel).getByRole("alert").textContent).toContain("PR #58 의 내용으로 덮어씁니다");
+
+    fireEvent.click(within(panel).getByRole("button", { name: /덮어쓰고 가져오기/ }));
+    expect(await screen.findByText("PR #58 에서 가져옴 — 1개 덮어씀")).toBeTruthy();
   });
 });

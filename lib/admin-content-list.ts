@@ -5,6 +5,7 @@ export interface AdminContentListItem {
   title: string;
   collection: string;
   date: string;
+  filePath?: string;
 }
 
 export function parseAdminContentDate(value: string) {
