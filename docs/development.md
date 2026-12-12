@@ -190,9 +190,13 @@ GitHub 웹 · 다른 곳에서 고친 PR ─▶ '열린 발행 PR' 카드의 'PR
 - 글 목록에 `PR #번호` 배지가 붙는다. 그 글을 고르면 발행 방식이 **기존 PR 에 커밋**으로 바뀌고 그 PR 이 골라진다.
 - 화면은 PR 번호만 보낸다. 서버가 `gh pr view` 로 다시 읽어 **열려 있고 · base 가 main 이고 · 같은 저장소의 `publish/*` 브랜치**일 때만 푸시한다.
 - force push 는 하지 않는다. 그 사이 PR 브랜치가 바뀌었으면 한 번 rebase 해 다시 푸시하고, 그래도 안 되면 실패로 알린다 → 'PR 에서 가져오기' 로 맞춘 뒤 다시 한다.
+- **PR 쪽 변경 감지**: Admin 이 PR 을 만들거나 · 커밋을 더하거나 · PR 에서 가져올 때 그 시점 PR 파일의 blob 을 기준선으로 남긴다(`.git/admin-publish-pr-baselines.json`, 커밋되지 않음). 다음 커밋 때 PR 의 파일이 기준선과 다르면(=GitHub 웹 등에서 고침) 푸시하지 않고 409 와 파일 목록을 돌려준다. 화면에서 'PR 의 수정을 덮어쓰고 커밋' 을 누르면 그 파일들만 덮어써도 된다고 보내 다시 커밋한다. 덮어쓰지 않으려면 'PR 에서 가져오기' 로 맞춘 뒤 다시 고친다.
+  - 기준선이 없는 PR(이 기능 전에 만든 PR · 기록 삭제)은 Admin checkout 의 HEAD 파일과 비교한다. PR 이 건드리지 않은 글 · 새 글은 그대로 통과하고, PR 이 바꾼 글은 확인을 받는다.
+  - `config/content-redirects.json` 은 PR 쪽 내용과 합쳐 다시 쓰므로 검사하지 않는다.
 - PR 과 달라진 게 없으면 빈 커밋을 만들지 않는다. 커밋은 머지 때 squash 로 합친다.
 - '열린 발행 PR' 카드에서 PR 제목 · 본문을 고칠 수 있다(`gh pr edit`).
-- 관련 코드: `lib/publish-pr.ts`, `app/api/admin/publish/route.ts`(`mode: "pr-update"`), `app/api/admin/publish/prs/**`.
+- 관련 코드: `lib/publish-pr.ts`, `lib/publish-pr-baseline.ts`, `app/api/admin/publish/route.ts`(`mode: "pr-update"`), `app/api/admin/publish/prs/**`.
+- 글 slug 에는 `/` 를 쓸 수 없다. 공개 라우트(`/posts/[slug]` 등)가 한 단계 주소만 만들기 때문에, Admin 은 하위 폴더 글을 만들지 않는다(`buildContentFilePath`). 직접 만든 하위 폴더 글은 이동 · 발행 단계에서도 막는다.
 
 ## 콘텐츠 관리
 

@@ -40,6 +40,7 @@ vi.mock("@/lib/publish-pr", async (importOriginal) => {
 let tmp: string;
 let origin: string;
 let admin: string;
+let seed: string;
 
 function git(args: string[], cwd: string) {
   return execFileSync("git", args, { cwd, encoding: "utf-8" }).trim();
@@ -77,7 +78,7 @@ beforeAll(() => {
   execFileSync("git", ["init", "--bare", "--initial-branch=main", origin]);
 
   // main 에 한 번, 발행 PR 브랜치에 글 하나를 올려 둔다.
-  const seed = path.join(tmp, "seed");
+  seed = path.join(tmp, "seed");
   execFileSync("git", ["clone", origin, seed], { stdio: "ignore" });
   configure(seed);
   git(["checkout", "-b", "main"], seed);
@@ -170,5 +171,73 @@ describe("기존 PR 에 커밋 (pr-update)", () => {
     expect(res.status).toBe(409);
     expect((await res.json()).success).toBe(false);
     expect(git(["rev-parse", BRANCH], origin)).toBe(before);
+  });
+});
+
+describe("기존 PR 에 커밋할 때 PR 쪽 변경 감지", () => {
+  /** GitHub 웹에서 PR 브랜치의 글을 고친 것처럼, Admin 밖에서 PR 브랜치에 커밋한다. */
+  function editPrOutsideAdmin(body: string) {
+    git(["fetch", "origin", BRANCH], seed);
+    git(["reset", "--hard", `origin/${BRANCH}`], seed);
+    write(seed, POST_PATH, post(body));
+    git(["commit", "-am", "GitHub 에서 고침"], seed);
+    git(["push", "origin", BRANCH], seed);
+  }
+
+  const baselineFile = () =>
+    path.resolve(admin, git(["rev-parse", "--git-path", "admin-publish-pr-baselines.json"], admin));
+
+  it("Admin 이 마지막으로 맞춘 뒤 PR 에서 바뀐 글은 덮어쓰지 않고 409 로 알려 준다", async () => {
+    editPrOutsideAdmin("GitHub 에서 고친 본문");
+    write(admin, POST_PATH, post("Admin 에서 이어서 고친 본문"));
+    const before = git(["rev-parse", BRANCH], origin);
+
+    const { POST } = await import("@/app/api/admin/publish/route");
+    const res = await POST(request(updateBody));
+    const data = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(data).toMatchObject({ success: false, phase: "conflict", conflicts: [POST_PATH], prNumber: 7 });
+    expect(git(["rev-parse", BRANCH], origin)).toBe(before);
+    expect(git(["show", `${BRANCH}:${POST_PATH}`], origin)).toContain("GitHub 에서 고친 본문");
+  });
+
+  it("사용자가 그 파일을 덮어써도 된다고 확인하면 커밋한다", async () => {
+    const { POST } = await import("@/app/api/admin/publish/route");
+    const data = await (await POST(request({ ...updateBody, overwritePrFiles: [POST_PATH] }))).json();
+
+    expect(data).toMatchObject({ success: true, mode: "pr-update", changed: true });
+    expect(git(["show", `${BRANCH}:${POST_PATH}`], origin)).toContain("Admin 에서 이어서 고친 본문");
+  });
+
+  it("PR 에서 가져온 뒤 고친 글은 충돌 없이 커밋한다", async () => {
+    editPrOutsideAdmin("다시 GitHub 에서 고친 본문");
+    const pull = await import("@/app/api/admin/publish/prs/[number]/pull/route");
+    await pull.POST(new Request("http://localhost"), { params: Promise.resolve({ number: "7" }) });
+    expect(fs.readFileSync(path.join(admin, POST_PATH), "utf-8")).toContain("다시 GitHub 에서 고친 본문");
+
+    write(admin, POST_PATH, post("가져온 뒤 Admin 에서 고친 본문"));
+    const { POST } = await import("@/app/api/admin/publish/route");
+    const data = await (await POST(request(updateBody))).json();
+
+    expect(data).toMatchObject({ success: true, changed: true });
+    expect(git(["show", `${BRANCH}:${POST_PATH}`], origin)).toContain("가져온 뒤 Admin 에서 고친 본문");
+  });
+
+  it("기록이 없는 PR 이어도 PR 이 건드리지 않은 새 글은 그대로 더하고, PR 이 바꾼 글만 확인을 받는다", async () => {
+    fs.rmSync(baselineFile(), { force: true });
+    write(admin, "content/posts/second-post.mdx", "---\ntitle: 둘째 글\n---\n\n본문\n");
+    const second = { slug: "second-post", collection: "posts", frontmatter: { title: "둘째 글" }, includeEn: false, gitStatus: "new" };
+
+    const { POST } = await import("@/app/api/admin/publish/route");
+    const onlyNew = await (await POST(request({ ...updateBody, posts: [second] }))).json();
+    expect(onlyNew).toMatchObject({ success: true, changed: true });
+
+    write(admin, POST_PATH, post("기록 없이 고친 본문"));
+    const res = await POST(request(updateBody));
+    const data = await res.json();
+    expect(res.status).toBe(409);
+    expect(data.conflicts).toEqual([POST_PATH]);
+    expect(data.error).toContain("이전 기록 없음");
   });
 });

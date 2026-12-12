@@ -190,7 +190,12 @@ export default function PublishPage() {
   const [translateLoading, setTranslateLoading] = useState(false);
   const [mode, setMode] = useState<PublishMode>("direct");
   const [autoPush, setAutoPush] = useState(false);
-  const [result, setResult] = useState<{ success: boolean; message: string } | null>(null);
+  // conflict: 기존 PR 에 커밋하려는데 PR 쪽에서 먼저 바뀐 파일. 사용자가 덮어쓰기를 확인하면 이 목록을 그대로 보낸다.
+  const [result, setResult] = useState<{
+    success: boolean;
+    message: string;
+    conflict?: { prNumber: number; files: string[] };
+  } | null>(null);
   const [aiProviders, setAiProviders] = useState<AiProvider[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string>("");
   const [generatedFiles, setGeneratedFiles] = useState<Map<string, string[]>>(new Map());
@@ -655,7 +660,7 @@ export default function PublishPage() {
     setReviewLoading(false);
   };
 
-  const handlePublish = async () => {
+  const handlePublish = async (overwritePrFiles?: string[]) => {
     if (selectedPosts.size === 0) return;
     if (mode === "pr-update" && !targetPrNumber) {
       setResult({ success: false, message: "커밋을 더할 PR 을 고르세요" });
@@ -683,6 +688,7 @@ export default function PublishPage() {
           ...(mode === "pr-update" ? {
             prNumber: targetPrNumber,
             prUpdatedAt: openPrs.find((pr) => pr.number === targetPrNumber)?.updatedAt,
+            ...(overwritePrFiles ? { overwritePrFiles } : {}),
           } : {}),
         }),
       });
@@ -717,6 +723,9 @@ export default function PublishPage() {
         setResult({
           success: false,
           message: data.error || `발행 실패${data.phase ? ` (${data.phase})` : ""}`,
+          ...(data.phase === "conflict" && Array.isArray(data.conflicts)
+            ? { conflict: { prNumber: data.prNumber, files: data.conflicts } }
+            : {}),
         });
       }
     } catch (error) {
@@ -788,8 +797,20 @@ export default function PublishPage() {
       </div>
 
       {result && (
-        <div className={`rounded-lg p-3 text-sm ${result.success ? "bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"}`}>
+        <div className={`rounded-lg p-3 text-sm whitespace-pre-line break-words ${result.success ? "bg-green-500/10 text-green-600 dark:text-green-400 border border-green-500/20" : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"}`}>
           {result.message}
+          {result.conflict && mode === "pr-update" && targetPrNumber === result.conflict.prNumber && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={publishing}
+                onClick={() => handlePublish(result.conflict!.files)}
+              >
+                PR #{result.conflict.prNumber}의 수정을 덮어쓰고 커밋
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

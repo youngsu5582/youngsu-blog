@@ -8,10 +8,20 @@ import { validateMdx } from "@/lib/mdx-validator";
 import { buildContentFilePath, isAllowedGeneratedPath, normalizeRepoRelativePath } from "@/lib/admin-content-paths";
 import { BLOG_REPO_ROOT } from "@/lib/blog-repo-root";
 import { fetchPublishBranch, getOpenPublishPr, PublishPrError } from "@/lib/publish-pr";
+import { findPrConflicts, recordPrBaselineAt } from "@/lib/publish-pr-baseline";
 import matter from "gray-matter";
 
 function git(args: string[], cwd: string) {
   return execFileSync("git", args, { cwd, encoding: "utf-8" });
+}
+
+/** 푸시는 이미 끝났으므로 기준선 기록 실패로 발행을 실패시키지 않는다. 다음 커밋 때 HEAD 비교로 대신한다. */
+function rememberPrFiles(cwd: string, branch: string, worktreePath: string, files: string[]) {
+  try {
+    recordPrBaselineAt(cwd, branch, worktreePath, "HEAD", files);
+  } catch {
+    // 기록하지 못해도 PR 은 올라갔다.
+  }
 }
 
 function gh(args: string[], cwd: string) {
@@ -375,9 +385,25 @@ export async function POST(req: Request) {
         return NextResponse.json({ success: false, phase: "prepare", error: "발행할 파일이 없습니다" }, { status: 400 });
       }
 
-      let hash = commitFiles(worktreePath, filesToCommit, buildCommitMessage(posts, "수정"));
+      // Admin 이 마지막으로 맞춘 뒤 PR 쪽에서 바뀐 파일은 사용자가 그 파일을 덮어써도 된다고 확인한 경우에만 올린다.
       const prInfo = { mode: "pr-update", prNumber: pr.number, prUrl: pr.url, branch: pr.branch, files: filesToCommit };
+      const confirmed = new Set(Array.isArray(body.overwritePrFiles) ? body.overwritePrFiles : []);
+      const conflicts = findPrConflicts(cwd, worktreePath, pr.branch, filesToCommit);
+      if (conflicts.some((conflict) => !confirmed.has(conflict.file))) {
+        return NextResponse.json({
+          success: false,
+          ...prInfo,
+          phase: "conflict",
+          conflicts: conflicts.map((conflict) => conflict.file),
+          error: `PR #${pr.number}에서 Admin이 마지막으로 맞춘 뒤 바뀐 파일이 있습니다. 그대로 커밋하면 PR의 수정을 덮어씁니다.\n`
+            + conflicts.map((conflict) => `- ${conflict.file}${conflict.noBaseline ? " (이전 기록 없음)" : ""}`).join("\n")
+            + "\n'PR에서 가져오기'로 맞춘 뒤 다시 고치거나, 덮어써도 되면 확인 후 커밋하세요.",
+        }, { status: 409 });
+      }
+
+      let hash = commitFiles(worktreePath, filesToCommit, buildCommitMessage(posts, "수정"));
       if (!hash) {
+        rememberPrFiles(cwd, pr.branch, worktreePath, filesToCommit);
         return NextResponse.json({ success: true, ...prInfo, changed: false, message: `PR #${pr.number} 과 달라진 내용이 없어 커밋하지 않았습니다` });
       }
 
@@ -402,6 +428,7 @@ export async function POST(req: Request) {
         }
       }
 
+      rememberPrFiles(cwd, pr.branch, worktreePath, filesToCommit);
       return NextResponse.json({ success: true, ...prInfo, changed: true, hash });
     }
 
@@ -430,6 +457,7 @@ export async function POST(req: Request) {
 
     if (mode === "pr") {
       git(["push", "-u", "origin", branchName], worktreePath);
+      rememberPrFiles(cwd, branchName, worktreePath, filesToCommit);
       const prTitle = posts.length === 1
         ? `docs: '${posts[0].frontmatter.title || posts[0].slug}' 발행`
         : `docs: ${posts.length}개 포스트 발행`;
