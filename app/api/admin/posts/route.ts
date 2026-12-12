@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAllCategories, getAllTags } from "@/lib/content";
-import { execFileSync, execSync } from "child_process";
+import { execFile, execFileSync, execSync } from "child_process";
+import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import matter from "gray-matter";
@@ -8,6 +9,12 @@ import { BLOG_REPO_ROOT } from "@/lib/blog-repo-root";
 
 export async function GET() {
   const cwd = BLOG_REPO_ROOT;
+  let referenceWarning: string | undefined;
+  try {
+    await promisify(execFile)("git", ["fetch", "origin", "main"], { cwd, timeout: 8000 });
+  } catch {
+    referenceWarning = "최신 발행 상태를 확인하지 못해 마지막으로 확인한 기준을 사용합니다.";
+  }
   // Find new/modified content files from git status
   let changedFiles: Array<{ path: string; status: string }> = [];
   try {
@@ -75,7 +82,7 @@ export async function GET() {
     else if (file.path.includes("content/library")) collection = "library";
     else if (file.path.includes("content/notes")) collection = "notes";
 
-    const filename = path.basename(file.path, path.extname(file.path));
+    const filename = file.path.slice(`content/${collection}/`.length).replace(/\.mdx?$/, "");
     const isEn = filename.endsWith("-en");
 
     return {
@@ -91,6 +98,7 @@ export async function GET() {
       image: (frontmatter.image as string) || undefined,
       date: (frontmatter.date as string) || new Date().toISOString().split("T")[0],
       draft: frontmatter.draft !== false, // new files are draft by default
+      movedFrom: typeof frontmatter.adminMovedFrom === "string" ? frontmatter.adminMovedFrom : undefined,
     };
   });
 
@@ -113,5 +121,5 @@ export async function GET() {
   const categories = getAllCategories().map((c) => c.name);
   const tags = getAllTags().map((t) => t.name);
 
-  return NextResponse.json({ posts: result, categories, tags });
+  return NextResponse.json({ posts: result, categories, tags, referenceWarning });
 }

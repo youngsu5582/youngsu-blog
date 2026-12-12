@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { LayoutDashboard, Image, Languages, GitPullRequest, Eye, PenLine, Settings, FolderOpen, FileEdit, MapPin, Layers, ChevronDown, PenSquare, Upload, Wrench, Tags } from "lucide-react";
+import { LayoutDashboard, Image, Languages, GitPullRequest, Eye, Settings, FolderOpen, FileEdit, MapPin, Layers, ChevronDown, PenSquare, Upload, Wrench, Tags } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const adminNavGroups = [
@@ -11,8 +11,7 @@ const adminNavGroups = [
     label: "콘텐츠",
     icon: PenSquare,
     items: [
-      { name: "작성", href: "/admin/write", icon: PenLine },
-      { name: "편집", href: "/admin/edit", icon: FileEdit },
+      { name: "내 글", href: "/admin/edit", icon: FileEdit },
       { name: "일괄 수정", href: "/admin/bulk-edit", icon: Layers },
     ],
   },

@@ -31,14 +31,14 @@ export function TagInput({ label, values, suggestions, onChange }: TagInputProps
     (s) => s.toLowerCase().includes(input.toLowerCase()) && !values.includes(s)
   );
 
-  const addTag = (tag: string) => {
+  const addTag = (tag: string, focus = true) => {
     const trimmed = tag.trim();
     if (trimmed && !values.includes(trimmed)) {
       onChange([...values, trimmed]);
     }
     setInput("");
     setShowSuggestions(false);
-    inputRef.current?.focus();
+    if (focus) inputRef.current?.focus();
   };
 
   const removeTag = (tag: string) => {
@@ -232,7 +232,10 @@ export function TagInput({ label, values, suggestions, onChange }: TagInputProps
             value={input}
             onChange={(e) => { setInput(e.target.value); setShowSuggestions(true); }}
             onFocus={() => setShowSuggestions(true)}
-            onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
+            onBlur={() => {
+              if (input.trim()) addTag(input, false);
+              setTimeout(() => setShowSuggestions(false), 200);
+            }}
             onKeyDown={handleKeyDown}
             placeholder={values.length === 0 ? "입력 또는 선택..." : ""}
             className="flex-1 min-w-[80px] text-sm bg-transparent outline-none"

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
+import { createHash } from "crypto";
 import { serializeFrontmatter } from "@/lib/frontmatter";
 import { buildContentFilePath } from "@/lib/admin-content-paths";
 import { buildSeriesFrontmatter, validateSeriesAssignment } from "@/lib/admin-series";
@@ -116,6 +117,7 @@ export async function POST(req: NextRequest) {
       success: true,
       filePath: `content/${targetCollection}/${slug}.mdx`,
       slug,
+      revision: createHash("sha256").update(output).digest("hex"),
     });
   } catch (error) {
     console.error("Write error:", error);

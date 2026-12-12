@@ -97,6 +97,7 @@ interface PostInfo {
   image?: string;
   hasEnVersion: boolean;
   enFilePath?: string;
+  movedFrom?: string;
 }
 
 interface Frontmatter {
@@ -141,7 +142,7 @@ function hasNonAsciiFilename(filePath: string): boolean {
 
 function getQualityWarnings(post: PostInfo, frontmatter: Frontmatter): string[] {
   const warnings: string[] = [];
-  if (!frontmatter.image) warnings.push("썸네일 URL이 비어 있음");
+  if (post.collection !== "notes" && !frontmatter.image) warnings.push("썸네일 URL이 비어 있음");
   if (!frontmatter.description || frontmatter.description.trim().length === 0) warnings.push("설명(description)이 비어 있음");
   if (frontmatter.tags.length === 0) warnings.push("태그가 비어 있음");
   if (frontmatter.categories.length === 0) warnings.push("카테고리가 비어 있음");
@@ -215,6 +216,7 @@ export default function PublishPage() {
         setAllCategories(data.categories || []);
         setAllTags(data.tags || []);
         if (data.error) setResult({ success: false, message: data.error });
+        else if (data.referenceWarning) setResult({ success: false, message: data.referenceWarning });
         setLoading(false);
       })
       .catch(() => {
@@ -444,6 +446,7 @@ export default function PublishPage() {
           file: pendingAiSuggestion.filePath,
           frontmatter: { ...current.frontmatter, ...updatedFrontmatter },
           body: current.body,
+          revision: current.revision,
         }),
       });
       const result = await saved.json();
@@ -663,6 +666,7 @@ export default function PublishPage() {
     try {
       const postsPayload = Array.from(selectedPosts.values()).map((s) => ({
         slug: s.post.filename,
+        filePath: s.post.filePath,
         collection: s.post.collection,
         frontmatter: s.frontmatter,
         includeEn: s.includeEn,
@@ -674,7 +678,13 @@ export default function PublishPage() {
       const res = await fetch("/api/admin/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ posts: postsPayload, mode, autoPush, ...(mode === "pr-update" ? { prNumber: targetPrNumber } : {}) }),
+        body: JSON.stringify({
+          posts: postsPayload, mode, autoPush,
+          ...(mode === "pr-update" ? {
+            prNumber: targetPrNumber,
+            prUpdatedAt: openPrs.find((pr) => pr.number === targetPrNumber)?.updatedAt,
+          } : {}),
+        }),
       });
       const data = await res.json();
       if (data.success) {
@@ -1321,7 +1331,7 @@ export default function PublishPage() {
                     return {
                       title: post.title,
                       checks: [
-                        { label: "썸네일 URL 입력됨", passed: hasThumbnail },
+                        { label: post.collection === "notes" ? "노트 썸네일은 선택 사항" : "썸네일 URL 입력됨", passed: hasThumbnail },
                         { label: "설명(description) 있음", passed: hasDescription },
                         { label: "태그 1개 이상", passed: hasTags },
                         { label: "카테고리 있음", passed: hasCategory },
@@ -1378,6 +1388,7 @@ export default function PublishPage() {
                     return (
                       <div key={post.filePath} className="space-y-0.5">
                         <p>커밋 대상: {post.filePath}</p>
+                        {post.movedFrom && <p>이동 전 경로: {post.movedFrom} → {post.filePath}</p>}
                         {includeEn && post.enFilePath && <p>영어 번역: {post.enFilePath}</p>}
                         {generated.length > 0 && <p>생성 파일: {generated.join(", ")}</p>}
                         {thumbnail && !generated.includes(thumbnail) && <p>썸네일: {thumbnail}</p>}

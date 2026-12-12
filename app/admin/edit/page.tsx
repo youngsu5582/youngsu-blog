@@ -2,8 +2,10 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Link from "next/link";
+import WriteEditor from "@/components/admin/write-editor";
 import {
   Loader2,
+  Plus,
   Save,
   Search,
   FileText,
@@ -53,6 +55,7 @@ import {
 import { Button } from "@/components/ui/button";
 
 type ContentItem = AdminContentListItem;
+const itemPath = (item: ContentItem) => item.filePath || `content/${item.collection}/${item.slug}.mdx`;
 
 interface EditDraft {
   frontmatter: Record<string, any>;
@@ -91,6 +94,7 @@ function extractMarkdownHeadings(markdown: string) {
 }
 
 export default function EditPage() {
+  const [creating, setCreating] = useState(false);
   const [items, setItems] = useState<ContentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -133,6 +137,7 @@ export default function EditPage() {
   const [pendingEditDraft, setPendingEditDraft] = useState<EditDraft | null>(null);
   const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const lastSavedSnapshotRef = useRef<string | null>(null);
+  const revisionRef = useRef<string | null>(null);
 
   // Textarea ref for markdown toolbar
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -232,7 +237,7 @@ export default function EditPage() {
           if (!raw) return;
           try {
             const draft = JSON.parse(raw) as EditDraft;
-            const response = await fetch(`/api/admin/edit?file=${encodeURIComponent(`content/${item.collection}/${item.slug}.mdx`)}`);
+            const response = await fetch(`/api/admin/edit?file=${encodeURIComponent(itemPath(item))}`);
             if (!response.ok) return;
             const saved = await response.json();
             if (createEditSnapshot(draft.frontmatter, draft.body, draft.editSlug) ===
@@ -354,10 +359,11 @@ export default function EditPage() {
     setRelatedSearch("");
 
     try {
-      const filePath = `content/${item.collection}/${item.slug}.mdx`;
+      const filePath = itemPath(item);
       const res = await fetch(`/api/admin/edit?file=${encodeURIComponent(filePath)}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "글을 불러오지 못했습니다");
+      revisionRef.current = data.revision || null;
       const serverFrontmatter = data.frontmatter || {};
       const serverBody = data.body !== undefined ? data.body : "";
       lastSavedSnapshotRef.current = createEditSnapshot(serverFrontmatter, serverBody, item.slug);
@@ -398,7 +404,7 @@ export default function EditPage() {
     openedLinkRef.current = true;
     const file = new URLSearchParams(window.location.search).get("file");
     if (!file) return;
-    const item = items.find((entry) => `content/${entry.collection}/${entry.slug}.mdx` === file);
+    const item = items.find((entry) => itemPath(entry) === file);
     if (item) void loadContent(item);
   // 파일 목록을 처음 불러온 뒤 링크를 한 번만 연다.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -430,15 +436,16 @@ export default function EditPage() {
     setSaving(true);
     setResult(null);
     try {
-      const filePath = `content/${selectedItem.collection}/${selectedItem.slug}.mdx`;
+      const filePath = itemPath(selectedItem);
       const newSlug = editSlug !== selectedItem.slug ? editSlug : undefined;
       const res = await fetch("/api/admin/edit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file: filePath, frontmatter, body, newSlug }),
+        body: JSON.stringify({ file: filePath, frontmatter, body, newSlug, revision: revisionRef.current }),
       });
       const data = await res.json();
       if (data.success) {
+        revisionRef.current = data.revision || null;
         // Clear auto-save on successful save
         const autoSaveKey = `admin-edit-draft-${selectedItem.collection}-${selectedItem.slug}`;
         localStorage.removeItem(autoSaveKey);
@@ -452,7 +459,7 @@ export default function EditPage() {
           const oldKey = `admin-edit-draft-${selectedItem.collection}-${selectedItem.slug}`;
           localStorage.removeItem(oldKey);
 
-          const updated = { ...selectedItem, slug: editSlug };
+          const updated = { ...selectedItem, slug: editSlug, filePath: data.newFile };
           setSelectedItem(updated);
           setItems((prev) =>
             prev.map((i) =>
@@ -516,7 +523,7 @@ export default function EditPage() {
     setDeleting(true);
     setResult(null);
     try {
-      const mainFile = `content/${selectedItem.collection}/${selectedItem.slug}.mdx`;
+      const mainFile = itemPath(selectedItem);
       const filesToDelete = [
         mainFile,
         ...associatedFiles.filter((f) => f.checked).map((f) => f.path),
@@ -559,6 +566,10 @@ export default function EditPage() {
 
   const handleMove = async () => {
     if (!selectedItem || !moveTarget || moveTarget === selectedItem.collection) return;
+    if (hasUnsavedChanges()) {
+      setResult({ success: false, message: "이동하기 전에 변경사항을 저장하세요" });
+      return;
+    }
     setSaving(true);
     setResult(null);
     try {
@@ -566,22 +577,30 @@ export default function EditPage() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fromFile: `content/${selectedItem.collection}/${selectedItem.slug}.mdx`,
+          fromFile: itemPath(selectedItem),
           toCollection: moveTarget,
+          revision: revisionRef.current,
         }),
       });
       const data = await res.json();
       if (data.success) {
-        setResult({ success: true, message: `${moveTarget}로 이동 완료` });
+        setResult({ success: true, message: `${moveTarget}로 이동 완료${data.movedEnglish ? " · 영어 번역 포함" : ""}. 발행할 때 이전 주소도 연결됩니다.` });
         // Update items list
         setItems((prev) =>
           prev.map((i) =>
-            i.slug === selectedItem.slug && i.collection === selectedItem.collection
-              ? { ...i, collection: moveTarget }
+            (i.slug === selectedItem.slug || (data.movedEnglish && i.slug === `${selectedItem.slug}-en`)) && i.collection === selectedItem.collection
+              ? { ...i, collection: moveTarget, filePath: itemPath(i).replace(`content/${selectedItem.collection}/`, `content/${moveTarget}/`) }
               : i,
           ),
         );
-        setSelectedItem({ ...selectedItem, collection: moveTarget });
+        setSelectedItem({ ...selectedItem, collection: moveTarget, filePath: data.newPath });
+        const refreshed = await fetch(`/api/admin/edit?file=${encodeURIComponent(data.newPath)}`);
+        const refreshedData = await refreshed.json();
+        if (refreshed.ok) {
+          setFrontmatter(refreshedData.frontmatter);
+          revisionRef.current = refreshedData.revision || null;
+          lastSavedSnapshotRef.current = createEditSnapshot(refreshedData.frontmatter, refreshedData.body, selectedItem.slug);
+        }
         setMoveTarget(null);
       } else {
         setResult({ success: false, message: data.error });
@@ -615,6 +634,10 @@ export default function EditPage() {
     }
   };
 
+  if (creating) {
+    return <WriteEditor onBack={() => { window.location.href = "/admin/edit"; }} />;
+  }
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-20">
@@ -627,9 +650,9 @@ export default function EditPage() {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-semibold">콘텐츠 편집</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">{selectedItem ? "글 편집" : "내 글"}</h2>
           <p className="text-sm text-muted-foreground mt-1">
-            포스트, 아티클, 노트, 서재를 검색하고 편집합니다
+            {selectedItem ? "내용을 저장한 뒤 발행할 수 있어요." : "작성한 글을 찾고 이어서 편집하세요."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -663,21 +686,27 @@ export default function EditPage() {
         </div>
       )}
 
-      <div className={selectedItem ? "" : "grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-4"}>
+      <div className={selectedItem ? "" : "mx-auto max-w-4xl"}>
         {/* Left: Content list */}
         <div
-          className={`rounded-lg border border-border/60 p-3 space-y-3 ${selectedItem ? "hidden" : ""}`}
+          className={`rounded-2xl border border-border/60 bg-card/70 p-4 shadow-sm space-y-5 sm:p-6 ${selectedItem ? "hidden" : ""}`}
         >
-          <Link href="/admin/write" className="inline-flex w-full justify-center rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">
-            새 글 쓰기
-          </Link>
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold">글 목록</h3>
+              <p className="mt-1 text-xs text-muted-foreground">총 {items.length}개</p>
+            </div>
+            <button type="button" onClick={() => setCreating(true)} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90">
+              <Plus className="h-4 w-4" /> 새 글 쓰기
+            </button>
+          </div>
           <div className="relative">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="검색..."
-              className="w-full pl-8 rounded-md border border-border bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
+              className="w-full rounded-lg border border-border bg-background py-2.5 pl-8 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
             />
           </div>
 
@@ -732,12 +761,12 @@ export default function EditPage() {
           </div>
 
           {/* Items */}
-          <div className="space-y-0.5 max-h-[65vh] overflow-y-auto">
+          <div className="max-h-[65vh] space-y-1 overflow-y-auto">
             {sortedItems.map((item) => (
               <button
                 key={`${item.collection}-${item.slug}`}
                 onClick={() => loadContent(item)}
-                className={`w-full text-left p-2 rounded-md transition-colors text-xs ${
+                className={`w-full rounded-lg border p-3 text-left text-sm transition-colors ${
                   selectedItem?.slug === item.slug && selectedItem?.collection === item.collection
                     ? "bg-primary/10 border border-primary/30"
                     : "hover:bg-muted/50 border border-transparent"
@@ -849,12 +878,14 @@ export default function EditPage() {
                         {selectedItem.collection}
                       </span>
                       <span className="font-mono">
-                        content/{selectedItem.collection}/{editSlug || selectedItem.slug}.mdx
+                        {itemPath(selectedItem)}
                       </span>
                       {autoSaveTime ? (
-                        <span>자동 저장됨 {autoSaveTime}</span>
+                        <span>이 브라우저에 임시 저장됨 {autoSaveTime}</span>
+                      ) : hasUnsavedChanges() ? (
+                        <span>저장하지 않은 변경사항</span>
                       ) : (
-                        <span>수동 저장 전</span>
+                        <span>저장됨</span>
                       )}
                     </div>
                   </div>
@@ -886,6 +917,18 @@ export default function EditPage() {
                       )}
                       저장
                     </button>
+                    <Link
+                      href={`/admin/publish?file=${encodeURIComponent(itemPath(selectedItem))}`}
+                      onClick={(event) => {
+                        if (hasUnsavedChanges()) {
+                          event.preventDefault();
+                          setResult({ success: false, message: "발행하기 전에 변경사항을 저장하세요" });
+                        }
+                      }}
+                      className="inline-flex items-center rounded-lg border border-primary/40 px-3 py-2 text-xs font-medium text-primary hover:bg-primary/5"
+                    >
+                      발행 준비
+                    </Link>
                   </div>
                 </div>
               </section>
@@ -1051,7 +1094,7 @@ export default function EditPage() {
               <WorkbenchPanel
                 key={`${selectedItem.collection}/${selectedItem.slug}`}
                 collection={selectedItem.collection}
-                filePath={`content/${selectedItem.collection}/${selectedItem.slug}.mdx`}
+                filePath={itemPath(selectedItem)}
                 slug={selectedItem.slug}
                 frontmatter={frontmatter}
                 body={body}
@@ -1166,18 +1209,6 @@ export default function EditPage() {
               </div>
 
               {/* Save */}
-              <Link
-                href={`/admin/publish?file=${encodeURIComponent(`content/${selectedItem.collection}/${selectedItem.slug}.mdx`)}`}
-                onClick={(event) => {
-                  if (hasUnsavedChanges()) {
-                    event.preventDefault();
-                    setResult({ success: false, message: "발행하기 전에 변경사항을 저장하세요" });
-                  }
-                }}
-                className="block rounded-lg border border-border px-4 py-2.5 text-center text-sm font-medium hover:bg-muted"
-              >
-                발행 준비
-              </Link>
               <button
                 onClick={handleSave}
                 disabled={saving}
@@ -1192,14 +1223,7 @@ export default function EditPage() {
               </button>
             </div>
           )
-        ) : (
-          <div className="rounded-lg border border-border/60 flex items-center justify-center py-20">
-            <div className="text-center">
-              <FileText className="h-8 w-8 text-muted-foreground/30 mx-auto mb-3" />
-              <p className="text-sm text-muted-foreground">콘텐츠를 선택하면 편집할 수 있습니다</p>
-            </div>
-          </div>
-        )}
+        ) : null}
       </div>
 
       {/* Delete Confirmation Dialog */}

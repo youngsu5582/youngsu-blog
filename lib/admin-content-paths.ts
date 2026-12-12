@@ -26,11 +26,12 @@ export function buildContentFilePath(
   collection: string,
   slug: string,
   repoRoot: string = BLOG_REPO_ROOT,
+  extension: ".mdx" | ".md" = ".mdx",
 ): { contentDir: string; absPath: string; repoPath: string } | null {
-  if (!isAllowedCollection(collection) || !isValidSlug(slug)) return null;
+  if (!isAllowedCollection(collection) || !slug.split("/").every(isValidSlug)) return null;
 
   const resolvedRepoRoot = path.resolve(repoRoot);
-  const repoPath = `content/${collection}/${slug}.mdx`;
+  const repoPath = `content/${collection}/${slug}${extension}`;
   const root = path.resolve(resolvedRepoRoot, "content");
   const absPath = path.resolve(resolvedRepoRoot, repoPath);
   if (!absPath.startsWith(root + path.sep)) return null;
