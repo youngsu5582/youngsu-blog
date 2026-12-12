@@ -1,1 +1,18 @@
-[]
+[
+  {
+    "source": "/posts/thread-pool-connection-pool",
+    "destination": "/notes/thread-pool-connection-pool"
+  },
+  {
+    "source": "/posts/thread-pool-connection-pool-en",
+    "destination": "/notes/thread-pool-connection-pool-en"
+  },
+  {
+    "source": "/posts/eventloop",
+    "destination": "/notes/eventloop"
+  },
+  {
+    "source": "/posts/eventloop-en",
+    "destination": "/notes/eventloop-en"
+  }
+]
