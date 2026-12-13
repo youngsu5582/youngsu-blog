@@ -247,7 +247,7 @@ JVM 에는 기본 로더가 셋 있다.
 | --------- | ------------------------------------------------------------- |
 | bootstrap | `String` 같은 JDK 핵심 클래스. JVM 에 내장된 로더라 코드에서는 보통 `null` 로 보인다 |
 | platform  | `java.sql.Connection` 같은 나머지 JDK 모듈의 클래스                         |
-| app       | 클래스패스의 클래스. 빌드 결과 디렉터리에 있든 jar 에 묶여 있든 읽는다                       |
+| app       | 클래스패스에 있는 클래스 전부. 내가 작성한 코드와 라이브러리                                  |
 
 로더에는 부모가 있다. 방향은 app → platform → bootstrap 이다.
 클래스를 찾아 달라는 요청을 받으면 보통 부모에게 먼저 넘기고, 부모가 못 찾을 때만 자기 경로를 본다.
@@ -495,18 +495,20 @@ Class<?> b = readsItself.loadClass("demo.Counter");
 `spring-boot-devtools` 는 코드를 고치면 애플리케이션을 자동으로 다시 시작해 주는 개발 도구다.
 재시작을 빠르게 하려고 직접 고치는 코드만 별도 로더로 올리는데, 이 로더가 직접 읽는 방식이다.
 
-> jar 는 `.class` 파일들을 zip 으로 묶은 파일이다. 클래스패스에는 디렉터리와 jar 를 둘 다 넣을 수 있고, devtools 는 이 둘을 다르게 다룬다.
+> jar 는 `.class` 파일들을 zip 으로 묶은 파일이다. 클래스패스에는 폴더와 jar 를 둘 다 넣을 수 있고, devtools 는 이 둘을 다르게 다룬다.
+> IDE 에서 연 프로젝트( 폴더 )는 재시작 로더가, 라이브러리 jar 는 앱 로더가 맡는다. ( [Spring Boot - Developer Tools](https://docs.spring.io/spring-boot/reference/using/devtools.html) )
 
-요청이 서로 다른 로더로 가는 이유는 같다. 클래스는 자기를 올린 로더에게 요청
+IDE 로 띄우면 공통 모듈은 jar 가 아니라 폴더로 클래스패스에 들어간다.
+그리고 이 폴더는 두 로더가 모두 볼 수 있다.
 
-- `TracingConfig` 는 공통 모듈에 있다. IDE 로 띄우면 공통 모듈은 jar 가 아니라 빌드 결과 디렉터리로 클래스패스에 들어가고, devtools 는 이 디렉터리를 재시작 로더에게 맡긴다
-  → 재시작 로더가 `TracingConfig` 를 올렸다 → `TracingConfig` 가 부르는 인터셉터도 재시작 로더에게 요청 ( B )
-- AWS SDK 는 일반 jar 라 재시작 로더가 맡지 않는다
-  → 부모인 앱 로더가 SDK 를 올렸다 → SDK 가 인터셉터를 만들 때도 자기를 올린 앱 로더에게 요청 ( A )
-  → 앱 로더도 클래스패스에 있는 공통 모듈 디렉터리를 볼 수 있어서, 인터셉터를 찾아 올린다
+인터셉터를 찾는 쪽은 둘이고, 앞에서 본 대로 클래스는 자기를 올린 로더에게 요청한다.
 
-> devtools 는 기본으로 IDE 에서 연 프로젝트를 재시작 로더에, 일반 `.jar` 를 앱 로더(문서에서는 base 로더)에 올린다.
-> `restart.include` 로 jar 를 재시작 로더에 넣을 수도 있다. ( [Spring Boot - Developer Tools](https://docs.spring.io/spring-boot/reference/using/devtools.html) )
+| 인터셉터를 찾는 쪽 | 그쪽을 올린 로더 | 그 로더가 하는 일 | 결과 |
+| --- | --- | --- | --- |
+| `TracingConfig` ( `bind()` 호출 ) | 재시작 로더 ( 공통 모듈 폴더 담당 ) | 자기 담당 폴더라 부모에게 묻지 않고 직접 올린다 | B |
+| AWS SDK ( 파일을 읽고 생성 ) | 앱 로더 ( 라이브러리 jar 담당 ) | 클래스패스 전체를 보므로 공통 모듈 폴더에서 찾아 올린다 | A |
+
+→ 같은 폴더를 두 로더가 각자 "내가 올린다" 고 해서 클래스가 둘이 됐다.
 
 ![image](https://assets.youngsu5582.today/obsidian/2026/12/10/820ee47abdeef2adb75aafa983dbaae2.png)
 
