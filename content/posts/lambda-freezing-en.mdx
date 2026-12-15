@@ -1,0 +1,575 @@
+---
+title: >-
+  Lambda Freezing (Subtitle: An Unawaited Webhook Kills Another Request 70
+  Seconds Later)
+date: '2026-12-15'
+description: >-
+  Explore how AWS Lambda freezes and reuses processes between requests, and use
+  experiments to find out why an unawaited webhook callback ran during the next
+  request and terminated the runtime. Reproduce the behavior in a local
+  container and on real Lambda, and explain the relationship between request
+  handling and asynchronous work.
+categories:
+  - 인프라
+  - 백엔드
+tags:
+  - aws
+  - async
+  - troubleshooting
+  - lambda
+  - nodejs
+image: /assets/img/thumbnail/lambda-freezing.png
+author: 이영수
+lang: en
+draft: false
+---
+
+### TL;DR in 3 lines
+
+1. A Lambda execution environment is not a server that starts from scratch for every request. It reuses a process by freezing and thawing it. The runtime gets its next request with an HTTP GET called `next`.
+2. Lambda considers the function "done" as soon as the handler responds, then freezes the process. Unawaited callbacks and timers do not disappear; they wake up during a later request that reuses the same environment.
+3. If an unhandled exception occurs there, the process exits with `exit status 129`. The failure is attributed to the next request assigned to that environment at the time. I confirmed the same result in a local container and on real Lambda.
+
+### Introduction
+
+We have a workflow that post-processes PDFs uploaded by users. Lambda handles the post-processing.
+
+1. The user uploads a PDF to S3.
+2. The API server invokes the extraction Lambda and waits for its response.
+3. The Lambda fetches the PDF from S3, post-processes it, uploads it to S3, and responds.
+4. The API server continues with the next step based on that response.
+
+The post-processing can fail (large PDFs can run out of Java heap memory — `OutOfMemoryError`). So when it does, we send notifications in two places.
+
+- Lambda sends a webhook to the failure notification channel and returns an error response (`statusCode: 500`).
+- The API server records the failure.
+
+> The function discussed in this post: container image (based on `public.ecr.aws/lambda/nodejs:22`)
+> · Node.js 22 · 4096MB memory
+
+Then an error notification came from the API server that had invoked this Lambda.
+The entire error was just one line: `Runtime exited with error: exit status 129`.
+
+Following the logs, I found that the request had finished in just 142ms.
+
+After investigating, I found that an unawaited webhook callback from another request—which had already finished 70 seconds earlier—had terminated this request.
+How can code left behind by a request that has already responded kill a different request much later..?
+
+This post starts with that question and follows how a Lambda execution environment receives requests, freezes, and thaws, using runtime code and experiments.
+(The incident itself is explained at the end.)
+
+> Test environment: Local — `public.ecr.aws/lambda/nodejs:22` (runtime 22.24.0) + Docker · Real Lambda — managed `nodejs22.x` (`nodejs:22.mainline.v188`), arm64, 256MB
+> Test code: [lambda-freeze-playground](https://github.com/youngsu5582/playground/tree/e1072c30b3aaea3c7db5f3d77be28901648f0ae8/lambda-freeze-playground)
+
+### Glossary
+
+- Freeze: Pause a process in place without deleting it. The official documentation calls this freeze.
+- Thaw: Resume execution from where it stopped. The official documentation calls this thaw.
+- Warm Start: Reuse an environment that was frozen.
+- Cold Start: Create a new environment.
+
+## What is Lambda?
+
+Lambda is a service where you upload your function code and AWS runs it for you whenever a request arrives.
+AWS manages starting and operating the server; we only write a handler that processes one request.
+
+```js
+export const handler = async (event, context) => {
+  // Take one event, process it, and return a result
+  return { statusCode: 200, body: '…' };
+};
+```
+
+- One request = one handler invocation
+- Once the handler returns a result, that request is done
+
+So does a new server (process) start for every request?
+-> No. Lambda reuses a process that it has already started. The place where that process runs is called a Lambda execution environment.
+
+## Lambda execution environments
+
+When a request comes in, Lambda follows this sequence. - [Understanding the Lambda execution environment lifecycle](https://docs.aws.amazon.com/ko_kr/lambda/latest/dg/lambda-runtime-environment.html)
+
+1. Check whether there is an idle (frozen) environment for this function.
+2. If there is, thaw it and use it — Warm Start.
+3. If there isn't, create one -> run the Init phase — Cold Start.
+4. Process the request, then freeze the environment again when done.
+5. If unused, the environment may be cleaned up; environments are also replaced every few hours.
+
+The first time you invoke a Lambda function, Lambda creates an execution environment.
+An execution environment is an isolated space where a single runtime process runs.
+
+The Init phase runs once when the environment is created.
+
+1. Start extensions.
+2. Start the runtime.
+3. Run code outside the handler — load modules and initialize global variables.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/b9329da23d984680c92f5cb099cef111.png)
+
+After that, Lambda does not discard the environment.
+When a request finishes, Lambda freezes the environment. If another request for the same function arrives, Lambda thaws and reuses it.
+→ This is why objects declared outside the handler remain available to later requests.
+
+> "Objects declared outside of the function's handler method remain initialized."
+> - [Execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+
+> Environments do not live forever.
+> "You should not assume that the execution environment will persist indefinitely."
+> -> Don't write code on the assumption that an environment will stick around. Use global variables and `/tmp` only as caches that are available if present.
+> "Lambda terminates execution environments every few hours"
+> -> The documentation notes that environments are cleaned up every few hours.
+
+### The unit of a Lambda environment
+
+One environment handles only one request at a time.
+-> If two requests arrive simultaneously, Lambda starts another environment.
+
+On a real Lambda, send three requests that take 3 seconds simultaneously, then send three more one at a time. The result looks like this:
+
+```
+[concurrent#1] {"instanceId":"1ee4017c","counter":1, …}   ← INIT_START
+[concurrent#2] {"instanceId":"a1b48629","counter":1, …}   ← INIT_START
+[concurrent#3] {"instanceId":"644c6cca","counter":1, …}   ← INIT_START
+[sequential#1] {"instanceId":"1ee4017c","counter":2, …}
+[sequential#2] {"instanceId":"1ee4017c","counter":3, …}
+[sequential#3] {"instanceId":"1ee4017c","counter":4, …}
+```
+
+- `instanceId` is a random value generated once outside the handler.
+- `counter` is a variable outside the handler, incremented by 1 for every request.
+
+The three concurrent requests were handled by three environments, while the sequential requests were handled one after another by the same environment.
+
+> It's somewhat like `Executors.newCachedThreadPool()`.
+> -> Reuse an idle one, create another if they're all busy, and clean one up if it stays idle for a long time.
+
+- ⭐ The unit of isolation is the environment, not the request.
+
+Concurrent requests are isolated from each other, but requests that use the same environment in sequence inherit its memory, global variables, and `/tmp` contents.
+
+## The Lambda runtime
+
+If the environment describes `where` the function runs, the runtime describes `how` it runs inside that environment.
+The process inside the environment is the runtime, and it repeats the following forever.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/bea14ddf97b3d0e95b365cf117ab220e.png)
+
+-> In the diagram, ① is next, ② is freezing, and ③ is a crash and reset. We'll look at each in the sections below.
+
+### Getting the next request with next()
+
+The runtime inside the environment first asks Lambda for a request.
+-> Runtime API's `next`
+
+```
+GET http://${AWS_LAMBDA_RUNTIME_API}/2018-06-01/runtime/invocation/next
+```
+
+`next()` looks like a function call, but it's actually an HTTP GET.
+If there is no request to process, the response to this GET waits until one arrives. This is Long Polling.
+
+- The documentation says not to set a timeout, and notes that the runtime may be frozen while it waits.
+
+> "Do not set a timeout on the `GET` request as the response may be delayed."
+> "Between when Lambda bootstraps the runtime and when the runtime has an event to return, the runtime process might be frozen for several seconds." — [Runtime API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html)
+
+- When a request arrives, Lambda delivers it in the response to the waiting GET.
+
+```
+HTTP/1.1 200 OK
+Lambda-Runtime-Aws-Request-Id: <ID of this request>
+Lambda-Runtime-Deadline-Ms: <timeout time>
+…
+
+{ event JSON }
+```
+
+The runtime in the Lambda container repeats this forever.
+
+1. Receive an event with `next`.
+2. Invoke the handler.
+3. Report the result with `POST /runtime/invocation/{request ID}/response`, or report an error with `…/error`.
+4. Go back to step 1.
+
+The Node.js runtime is code that AWS puts in `/var/runtime/index.mjs` in the base image.
+One iteration of the loop looks like this.
+
+```js
+// public.ecr.aws/lambda/nodejs:22.2025.04.03.11 — /var/runtime/index.mjs
+1166  let { bodyJson, headers } = await this.client.nextInvocation();
+1167  let invokeContext = new InvokeContext(headers);
+1168  invokeContext.updateLoggingContext();
+ …
+1171  this._setErrorCallbacks(invokeContext.invokeId);
+1172  this._setDefaultExitListener(invokeContext.invokeId, markCompleted);
+1173  let result = this.handler(JSON.parse(bodyJson), invokeContext.attachEnvironmentData(callbackContext), callback);
+```
+
+The `await` on line 1166 is where the runtime waits for the response to `next`.
+As soon as it gets that response, the runtime updates the marker for the "current request" in two places.
+
+1. Line 1168, `updateLoggingContext()`
+   → The request ID to prepend to log lines (`global[Symbol.for("aws.lambda.runtime.requestId")]`).
+2. Line 1171, `_setErrorCallbacks(invokeId)`
+   → The request ID to report if an unhandled exception occurs.
+
+Both markers remain unchanged until the runtime receives the next `next` response and runs these lines again.
+→ These two lines are the key to understanding the incident.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/e0d82c64bf7ebc1e3775e0fda18c9ea6.png)
+
+### Response and freezing
+
+For Node.js, Lambda considers the function "done" the moment the handler responds.
+
+> "Your function runs until the handler returns a response, exits, or times out." — [Node.js handler](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html)
+
+When the Promise returned by an `async` handler resolves (line 1175, `result.then(callbackContext.succeed, …)`), the runtime reports the result and moves on to the next iteration.
+
+```js
+// /var/runtime/index.mjs
+838  const succeed = (result) => {
+839    done(null, result);           // → complete(result, scheduleNext)
+840  };
+ …
+432  postInvocationResponse(response, id, callback) {
+433    let bodyString = _trySerializeResponse(response);
+434    this.nativeClient.done(encodeURIComponent(id), bodyString);   // POST …/response
+435    callback();                                                     // = scheduleNext → next again
+436  }
+```
+
+⭐ On this path for an `async` handler, the runtime does not check whether the event loop is empty.
+-> While the runtime reports the result and waits for the next `next`, Lambda can freeze the environment!
+=> Unawaited HTTP requests and timers started by the handler remain in the event loop!!
+
+The documentation describes the condition like this:
+
+> "Lambda freezes the execution environment when the runtime and each extension have completed and there are no pending events." — [Execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+
+The public documentation does not say what mechanism Lambda uses to freeze an environment.
+But the documentation does say that unfinished callbacks resume when an environment is reused, so we can think of it this way: process state (memory, registered callbacks, timers) remains, but execution is paused.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/de85ae63806d175a6329da4f7eb438fa.png)
+
+But if the process is frozen, why does an in-flight HTTP request stop too?
+-> Because Node's HTTP requests are non-blocking by design.
+
+1. Open a socket and send the request bytes.
+2. Register with the event loop: "Call this callback when a response arrives, an error occurs, or time passes."
+3. Return immediately.
+
+After that, the request is just a record in memory. The event loop inside the process is what actually invokes the callback.
+When the process freezes, the event loop stops running → there is nothing to finish that request.
+
+When the process thaws, the event loop looks at the state it was in and invokes the callback.
+
+- Is the request still in flight? → It makes progress bit by bit while thawed (DNS → connection → transmission).
+- Has the response already arrived? → The normal callback runs (nothing unusual).
+- Has the request's timeout already passed? → The delayed timer runs, aborting the request and invoking the error callback.
+
+-> The request does not disappear; it is deferred.
+=> What happens depends on the state of the request when the process thaws.
+
+> Background processes or callbacks that were initiated by your Lambda function and did not complete when the function ended resume if Lambda reuses the execution environment.
+> "Background processes or callbacks that were initiated by your Lambda function and did not complete when the function ended resume if Lambda reuses the execution environment." — [Execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/196635f787f92d1b69369f5b38b42b00.png)
+
+### Crashes and resets
+
+An exception thrown outside the handler is not caught by anyone.
+It reaches Node's `uncaughtException`, and the runtime terminates the process there.
+
+```js
+// /var/runtime/index.mjs
+1271  process.on("uncaughtException", (error) => {
+1272    LogPatch.structuredConsole.logError("Uncaught Exception", error);
+1273    errorCallbacks.uncaughtException(error);
+1274  });
+ …
+1225  _setErrorCallbacks(invokeId) {
+1226    this.errorCallbacks.uncaughtException = (error) => {
+1227      this.client.postInvocationError(error, invokeId, () => {
+1228        process.exit(129);
+1229      });
+1230    };
+```
+
+1. Log `Uncaught Exception`.
+2. Report the failure against the request ID currently associated with the runtime (`POST …/error`).
+3. `process.exit(129)`.
+
+-> ⭐ This is where the `exit status 129` in the first notification comes from.
+
+If the process dies during an invocation, Lambda resets the environment and starts the runtime again for the next request.
+Here's what happens if you cause a crash inside a request on real Lambda:
+
+```
+[#3 crash]  Unhandled {"errorType":"Error","errorMessage":"crash inside c0d66bcd-…", …}
+[#4 ping]   {"instanceId":"280ae387","counter":1,"tmp":["marker-1-626d828d.txt","marker-2-2b24a1b8.txt"]}
+```
+
+- The caller of #3 gets the actual error — the report was accepted under its own request ID.
+- #4 runs in a new process, so `counter` is 1.
+
+> A reset does not delete `/tmp` ("Lambda reset does not clear the `/tmp` directory content before the next init phase.")
+
+## Testing it directly — real Lambda
+
+I deliberately reproduced the same behavior on real Lambda. (The environment is the same as in the test environment note in the introduction.)
+There are three things to check.
+
+- When does work left over after a response run — at its original scheduled time, or when the next request arrives?
+- If it fails there, which request fails?
+- Does the same thing happen with an HTTP request?
+
+First, instead of an HTTP request, I'll leave behind a 2-second timer.
+
+```js
+// app/index.mjs
+case 'leak':   // Set a timer that throws after 2 seconds, then respond immediately
+  setTimeout(() => {
+    throw new Error(`leftover callback from ${context.awsRequestId}`);
+  }, delayMs);
+  return { ...base, note: `timer(${delayMs}ms) set, NOT awaited` };
+
+case 'await':  // Wait for the same 2 seconds to finish before responding
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  return { ...base, note: `waited ${delayMs}ms before responding` };
+```
+
+### Responding with a timer left behind
+
+I made the leftover timer deliberately throw an exception. (This is where the TypeError occurred in the incident.)
+
+- #1 leaves behind only the timer and responds immediately → wait 10 seconds → #2 fails → #3 is handled in a new environment.
+
+```
+[#1 leak] 200            {"instanceId":"1cf8fe82","counter":1,"note":"timer(2000ms) set, NOT awaited"}
+[#2 ping] 200 Unhandled  {"errorType":"Runtime.ExitError","errorMessage":"RequestId: ce306235-… Error: Runtime exited with error: exit status 129"}
+[#3 ping] 200            {"instanceId":"eb4ea1f6","counter":1}
+```
+
+- #2 is a ping that does nothing, but it fails with `exit status 129`.
+- #3 has a different `instanceId` and `counter` is 1 — a new process after the reset.
+
+CloudWatch logs from the same period:
+
+```
+15:33:56.038  START RequestId: dbd51dfa-…   ← #1 (leak, 2-second timer)
+15:33:56.048  END · REPORT RequestId: dbd51dfa-…  Duration: 8.27 ms
+15:34:06.610  START RequestId: ce306235-…   ← #2
+15:34:06.611  dbd51dfa-… ERROR Uncaught Exception {"errorMessage":"leftover callback from dbd51dfa-…", …}
+15:34:06.613  [ERROR] LAMBDA_RUNTIME Failed to post handler success response. Http response code: 400. {"errorMessage":"Invalid request ID","errorType":"InvalidRequestID"}
+15:34:06.657  REPORT RequestId: ce306235-…  Duration: 45.83 ms  Status: error  Error Type: Runtime.ExitError
+```
+
+- The timer should have fired at 15:33:58, but it actually fired 1ms after #2 started at 15:34:06.610.
+→ The 2-second timer did not run for 10 seconds.
+=> The event loop did not run in the meantime (freezing).
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/d7570eec27f0272f81bc6de63940bfba.png)
+
+#### Responding after waiting for it to finish
+
+If we `await` the same 2 seconds before responding, nothing goes wrong.
+
+```
+[#1 await] 200  {"instanceId":"ee2eeb94","counter":1,"note":"waited 2000ms before responding"}   ← Duration 2005.77 ms
+[#2 ping]  200  {"instanceId":"ee2eeb94","counter":2}                                              ← 10 seconds later
+```
+
+- #1 is slower because it waits the full 2 seconds.
+- #2 has the same `instanceId` and `counter` is 2 — the same process is reused.
+
+| Leftover work | Waited | Not awaited |
+| --- | --- | --- |
+| Does not throw | Normal, same process (await experiment · counter 2) | Normal — runs quietly during the next request (the HTTP request case "respond after sending everything" below) |
+| Throws | Its own request fails with the actual error (#3 in "Crashes and resets") | Another request gets `exit status 129` (leak experiment · the incident) |
+
+-> `exit status 129` happens only when "not awaited" and "throws" overlap.
+
+### Responding with an HTTP request left behind
+
+In production, the problem was an HTTP request, not a timer.
+I set up another function that responds after 3 seconds, then had #1 send the request and respond immediately.
+After that, I sent requests #2 and #3 at 10-second intervals.
+
+Like in the incident, the callback reads the result first without checking `err`.
+
+```js
+// app/index.mjs — wrapped like a webhook library in a single (err, res) callback. On failure, only err is passed; there is no res.
+send(event.url, opts, (err, res) => {
+  // If there's an err, there is no res, so this causes a TypeError.
+  if (res.status !== 200) console.log('webhook failed');   
+});
+return { ...base, note: 'request NOT awaited' };
+```
+
+What happens depends on how far the request got before freezing.
+
+At #2, the TCP connection is established; at #3, TLS and transmission happen. #2 is normal.
+
+- Respond immediately after starting the request → It gets as far as DNS, then freezes. It advances one step each time it thaws afterward.
+	- ⭐ In this case, the "TCP connection" log is tagged with #2's request ID.
+	- The log ID belongs to the request running at the time, not the request that left the work behind.
+- Respond after sending everything → The other side responded with 200 while this process was frozen.
+	- When #2 thaws, the response triggers the normal callback.
+	- #2 succeeds.
+- Respond immediately after starting the request + a 5-second timeout measured from the moment it was sent
+	- When the process thaws, the already-expired timeout fires and invokes the error callback.
+
+Here's the log for the last case.
+
+```
+19:12:15.390  START RequestId: 7a314594-…   ← #2
+19:12:15.391  137a30b9-… INFO   [http-leak] +12491ms wall timeout 5000ms
+19:12:15.393  137a30b9-… INFO   [http-leak] +12493ms callback err=ABORT_ERR The operation was aborted res=undefined
+19:12:15.403  137a30b9-… ERROR  Uncaught Exception {"errorType":"TypeError","errorMessage":"Cannot read properties of undefined (reading 'status')", …}
+19:12:15.423  [ERROR] LAMBDA_RUNTIME Failed to post handler success response. Http response code: 400. {"errorMessage":"Invalid request ID","errorType":"InvalidRequestID"}
+19:12:15.452  REPORT RequestId: 7a314594-…  Duration: 61.49 ms  Status: error  Error Type: Runtime.ExitError
+```
+
+-> It looks like the incident logs.
+The same TypeError is logged under the previous request's (#1's) ID, followed by a 400, and then #2 gets `exit status 129`.
+
+> Changing the timeout to start "after the connection is established" (Node's `req.setTimeout`) might prevent the crash.
+> -> The process froze before connecting, so the timer never even started.
+> -> The result depends on when the timeout starts.
+
+## Back to the incident
+
+Now let's revisit the opening scene.
+
+At first, I thought the webhook from the immediately preceding request, B, was responsible. The request ID on the crash log line was B's.
+But when I reproduced it with the same webhook library, a single thaw did not kill the next request.
+
+The callback doesn't check `err`; it reads `res.status` first.
+
+```js
+// A simplified version of the incident code
+slack.webhook({ … }, (err, res) => {
+  if (res.status != 'ok') {      // If all 3 attempts fail, only err is passed, with no res → res is undefined
+    console.log(res);
+  }
+});
+return { statusCode: 500, … };   // Return without waiting for the webhook
+```
+
+The webhook library (slack-node 0.1.8) sets a 10-second timeout for each attempt and retries up to 3 times if an attempt fails. (There is no delay between retries.)
+
+Even if an expired timeout aborts an attempt as the process thaws, the library handles that failure and starts the next attempt. The callback is not invoked yet.
+-> The callback is invoked with an error only after all 3 attempts have been aborted.
+
+When I went back through that environment's logs from the beginning, I found the same failures continuing before B. The intervals between requests were mostly over 10 seconds (9–30 seconds).
+
+```
+11:00:57  Failure → leave webhook behind (attempt 1)          ❄
+11:01:15  Another request thaws it → attempt 1 aborted · attempt 2 starts   ❄
+11:01:45  Another request thaws it → attempt 2 aborted · attempt 3 starts   ❄
+11:01:54  B thaws it → still before 10 seconds have passed, so it stays as is   ❄
+11:02:06  C thaws it → attempt 3 aborted → no more retries
+          → callback err → TypeError at res.status → C exits with 129
+```
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/fb84a18a75c62dce2a4dd8fb891144bc.png)
+
+⭐ It wasn't B that killed C. It was a webhook left behind 70 seconds earlier, four requests before.
+
+- The notification for that failure appeared in the channel twice (11:01:15 · 11:01:54).
+  -> This indicates that the attempt reached the other side but froze before receiving a response, then was handled as a timed-out attempt the next time the process thawed.
+
+I tried again on real Lambda with the same library and an actual webhook.
+After #1 left the webhook behind and responded, I kept sending short requests at 12-second intervals.
+
+```
+19:36:15.647  acc08744(#2)  attempt 1 end err=ETIMEDOUT(connect)   ← when #3 thaws it
+19:36:40.893  05eeb91b(#4)  attempt 2 end err=ETIMEDOUT(connect)   ← when #5 thaws it
+19:37:05.959  00f98251(#6)  attempt 3 end err=ETIMEDOUT(connect)   ← when #7 thaws it
+19:37:05.972  00f98251(#6)  ERROR Uncaught Exception {"errorType":"TypeError","errorMessage":"Cannot read properties of undefined (reading 'status')", …}
+[#7 ping] 200 Unhandled  {"errorType":"Runtime.ExitError", … "exit status 129"}
+```
+
+-> It looks just like the incident. #1, which left the webhook behind, had finished 75 seconds earlier; #7 is the one that died.
+(The incident logs did not include the `err` details — in the reproduction, the third attempt had `ETIMEDOUT`.)
+
+The key is that two flows get out of sync.
+Lambda does not inspect what is happening inside the process. It only knows `which request it has currently assigned to this environment`.
+
+Right after thawing, Lambda knows it has assigned C to this environment, but the process's internal "current request" marker is still B.
+→ The exception is reported under B's ID and rejected, while C pays the price for the process dying.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/e0575014472d76a279731f900d0c3eda.png)
+
+=> Lambda did not release an unfinished request. The previous request left work behind and responded as if it were "done"; that leftover work then failed during the time of a request several invocations later.
+
+If the error had occurred within its own request, the caller would have received the actual error. (See the 2×2 table above.)
+That's why the first notification contained only `exit status 129`, with no clue about the cause.
+
+## Improving the code
+
+If there's leftover work, finish it before responding.
+Even for a notification that is allowed to fail, wrap it in a Promise, `await` it, and `resolve` regardless of the result.
+
+```js
+function notify(slack, text) {
+  return new Promise((resolve) => {
+    slack.webhook({ text }, (err, res) => {
+      if (err || res?.status !== 'ok') console.log('알림 실패', err?.message ?? res);
+      // Don't let a failed notification turn into a failed request
+      resolve();   
+    });
+  });
+}
+
+// Default: 10 seconds × up to 3 attempts — waiting can delay the response by that much
+slack.timeout = 3000;     
+slack.maxAttempts = 1;
+
+// Inside the catch block
+await notify(slack, `처리 실패: ${e.message}`);
+```
+
+If you only check `err` but don't wait, the next request will be safe, but the notification can still freeze and fail when the process thaws.
+→ To ensure the notification is sent, you also have to `await` it.
+
+> Note that simply wrapping it in `await` does not catch exceptions thrown inside the callback.
+> The event loop invokes the callback separately later, so exceptions thrown there do not bubble up through the outer `await` or `try/catch`; they become `uncaughtException`. In Lambda, that request fails and the process is reset.
+> -> That's why `notify` checks `err` inside the callback and calls `resolve()` no matter what. To propagate a failure, use `reject(err)` instead of `throw`.
+
+The only cost is that the failed request takes as long as the webhook response time.
+Other requests that arrive during that time are handled by other environments.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/ddf49b9aa916266f36f14b7bd1351af5.png)
+
+If a notification contains only `exit status 129` and no explanation, first suspect work left behind by earlier requests in the same environment rather than the request that just failed.
+-> Don't stop at the immediately preceding request identified by the log ID. If the work has retries, trace back several requests.
+
+## Wrapping up
+
+| Concept | Behavior |
+| --- | --- |
+| Lambda environment | Reuses one process by freezing and thawing it; handles one request at a time |
+| Runtime loop | `next` (HTTP GET, responds when a request arrives) → handler → report result → `next` again |
+| "Done" and freezing | An `async` handler is done when it responds; the event loop is not checked → the environment is then frozen |
+| Crash and reset | Unhandled exception → report against the associated request ID → `exit(129)` → reset; `/tmp` remains |
+| Retries and freezing | Each thaw lets an expired timeout abort one attempt → after 3 attempts, the error can occur several requests later |
+
+For Lambda, "done" means the moment the handler responds.
+Work left behind after that becomes the responsibility of the next request to use the same environment.
+
+Lambda is pretty simple, and maybe pretty complicated too..?
+
+## References
+
+- [Understanding the Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+- [Using the Lambda runtime API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html) · [Building a custom runtime](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html)
+- [Define Lambda function handler in Node.js](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html) · [Node.js context object](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-context.html)
+- [Understanding Lambda function scaling](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html) · [Operating Lambda: Performance optimization – Part 1](https://aws.amazon.com/blogs/compute/operating-lambda-performance-optimization-part-1/)
+- [Deploy Node.js Lambda functions with container images](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-image.html) · [aws-lambda-runtime-interface-emulator](https://github.com/aws/aws-lambda-runtime-interface-emulator)
+- [aws-lambda-nodejs-runtime-interface-client v3.3.0](https://github.com/aws/aws-lambda-nodejs-runtime-interface-client/tree/v3.3.0) — public source with the same structure (`src/Runtime.js` · `src/index.mjs`)
+- [docker pause](https://docs.docker.com/reference/cli/docker/container/pause/) · [cgroup freezer](https://docs.kernel.org/admin-guide/cgroup-v1/freezer-subsystem.html)
+- Runtime code: `/var/runtime/index.mjs` in `public.ecr.aws/lambda/nodejs:22.2025.04.03.11` (`docker run --rm --entrypoint cat <이미지> /var/runtime/index.mjs`)
+- Test code: [youngsu5582/playground — lambda-freeze-playground ( e1072c3 )](https://github.com/youngsu5582/playground/tree/e1072c30b3aaea3c7db5f3d77be28901648f0ae8/lambda-freeze-playground)
