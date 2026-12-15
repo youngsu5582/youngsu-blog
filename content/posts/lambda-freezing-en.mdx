@@ -5,13 +5,14 @@ title: >-
 date: '2026-12-15'
 description: >-
   Explore how AWS Lambda freezes and reuses processes between requests, and use
-  experiments to find out why an unawaited webhook callback ran during the next
-  request and terminated the runtime. Reproduce the behavior in a local
-  container and on real Lambda, and explain the relationship between request
-  handling and asynchronous work.
+  experiments to find out why an unawaited webhook callback, going through
+  retries, woke up several requests later during another request and
+  terminated the runtime. Reproduce the behavior in a local container and on
+  real Lambda, and explain the relationship between request handling and
+  asynchronous work.
 categories:
-  - 인프라
-  - 백엔드
+  - Infrastructure
+  - Backend
 tags:
   - aws
   - async
@@ -458,7 +459,7 @@ slack.webhook({ … }, (err, res) => {
 return { statusCode: 500, … };   // Return without waiting for the webhook
 ```
 
-The webhook library (slack-node 0.1.8) sets a 10-second timeout for each attempt and retries up to 3 times if an attempt fails. (There is no delay between retries.)
+The webhook library (slack-node 0.1.8) sets a 10-second timeout for each attempt and tries up to 3 times in total, retrying after a failure. (There is no delay between retries.)
 
 Even if an expired timeout aborts an attempt as the process thaws, the library handles that failure and starts the next attempt. The callback is not invoked yet.
 -> The callback is invoked with an error only after all 3 attempts have been aborted.
