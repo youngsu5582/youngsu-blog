@@ -1,0 +1,579 @@
+---
+title: 'Lambda 의 Freezing (부제: 기다리지 않은 웹훅이 70초 뒤 다른 요청을 죽인다)'
+date: '2026-12-15'
+description: >-
+  AWS Lambda 실행 환경이 요청 사이에 프로세스를 얼렸다가 재사용하는 방식을 살펴보고, 기다리지 않은 웹훅 콜백이 재시도를 거치며
+  몇 요청 뒤 다른 요청의 시간에 깨어나 런타임을 종료한 원인을 실험으로 확인합니다. 로컬 컨테이너와 실제 Lambda에서 재현하며 요청
+  처리와 비동기 작업의 관계를 설명합니다.
+categories:
+  - 인프라
+  - 백엔드
+tags:
+  - aws
+  - async
+  - troubleshooting
+  - lambda
+  - nodejs
+image: /assets/img/thumbnail/lambda-freezing.png
+author: 이영수
+lang: ko
+draft: false
+toc: true
+comments: true
+related: []
+---
+
+### 3줄 요약
+
+1. Lambda 실행 환경은 요청마다 새로 뜨는 서버가 아니라, 한 번 띄운 프로세스를 얼렸다 녹이며 다시 쓰는 구조다. 런타임은 `next` 라는 HTTP GET 으로 다음 요청을 받아 간다.
+2. Lambda 는 핸들러가 응답한 순간을 "끝" 으로 보고 프로세스를 얼린다. 기다리지 않은 콜백 · 타이머는 사라지지 않고, 같은 환경을 다음에 쓰는 요청의 시간에 깨어난다.
+3. 거기서 미처리 예외가 나면 프로세스가 `exit status 129` 로 죽고, 실패는 그 순간 환경에 맡겨진 다음 요청 앞으로 기록된다. 로컬 컨테이너와 실제 Lambda 에서 같은 결과를 확인했다.
+
+### 서론
+
+사용자가 올린 PDF 를 람다에서 후처리를 하는 로직이 있다. 후처리는 Lambda 가 맡는다.
+
+1. 사용자가 PDF 를 S3 에 올린다
+2. API 서버가 추출 Lambda 를 호출하고 응답을 기다린다
+3. Lambda 는 S3 에서 PDF 를 받아 후처리하고 S3 에 올린 뒤 응답한다
+4. API 서버는 그 응답으로 다음 처리를 이어 간다
+
+후처리는 실패하기도 한다 (큰 PDF 는 Java 힙이 모자라 OOM — `OutOfMemoryError`)
+그래서 실패하면 두 곳에서 알린다.
+
+- Lambda 는 실패 알림 채널로 웹훅을 보내고, 오류 응답( `statusCode: 500` )을 돌려준다
+- API 서버는 실패를 기록한다
+
+> 이 글에서 다루는 함수: 컨테이너 이미지( `public.ecr.aws/lambda/nodejs:22` 기반 )
+> · Node.js 22 · 메모리 4096MB
+
+그러던 중 이 Lambda 를 부른 API 서버에서 에러 알림이 하나 왔다.
+오류 내용은 `Runtime exited with error: exit status 129` 한 줄뿐이었다.
+
+로그를 따라가 보니 이 요청은 142ms 만에 끝나 있었다.
+
+추적을 해보니, 70초 전에 이미 끝난 다른 요청이 보내 놓고 기다리지 않은 웹훅 콜백이 이 요청을 끝냈다.
+응답까지 끝난 요청이 남긴 코드가, 어떻게 한참 뒤의 다른 요청을 죽일 수 있을까..?
+
+이번 글은
+이 질문에서 출발해 Lambda 실행 환경이 요청을 받고 · 얼고 · 녹는 과정을 런타임 코드와 실험으로 따라간다.
+(사건은 마지막에 확인)
+
+> 실험 환경: 로컬 — `public.ecr.aws/lambda/nodejs:22` (런타임 22.24.0) + Docker · 실제 Lambda — 관리형 `nodejs22.x` (`nodejs:22.mainline.v188`), arm64, 256MB
+> 실험 코드: [lambda-freeze-playground](https://github.com/youngsu5582/playground/tree/e1072c30b3aaea3c7db5f3d77be28901648f0ae8/lambda-freeze-playground)
+
+### 용어 사전
+
+- 얼린다 : 프로세스를 지우지 않고 그대로 일시 정지해 두는 것. 공식 문서 표현은 freeze
+- 녹인다 : 멈춘 그 자리에서 다시 실행하는 것. 공식 문서 표현은 thaw
+- Warm Start : 얼려 둔 환경을 녹여 쓰는 경우
+- Cold Start : 환경을 새로 만든 경우
+
+## Lambda 란
+
+Lambda 는 함수 코드만 올려 두면, 요청이 올 때마다 AWS 가 대신 실행해 주는 서비스다.
+서버를 띄우고 관리하는 일은 AWS 가 맡고, 우리는 요청 하나를 처리하는 핸들러만 쓴다.
+
+```js
+export const handler = async (event, context) => {
+  // event 하나를 받아 처리하고 결과를 돌려준다
+  return { statusCode: 200, body: '…' };
+};
+```
+
+- 요청 하나 = 핸들러 호출 한 번
+- 핸들러가 결과를 돌려주면 그 요청은 끝
+
+그렇다면 요청이 올 때마다 서버(프로세스)가 새로 뜨는 건가?
+-> 그렇지 않다. 한 번 띄운 프로세스를 다시 쓴다. 그 프로세스가 도는 곳을 Lambda 환경이라고 한다. 
+
+## Lambda 환경
+
+요청이 들어오면 Lambda 는 이 순서로 움직인다. - [Lambda 실행 환경 수명 주기 이해](https://docs.aws.amazon.com/ko_kr/lambda/latest/dg/lambda-runtime-environment.html)
+
+1. 이 함수의 놀고 있는(얼려 둔) 환경이 있는지 본다
+2. 있으면 녹여서 쓴다 - Warm Start
+3. 없으면 새로 만든다 -> Init 단계 실행 - Cold Start
+4. 요청을 처리하고, 끝나면 다시 얼려 둔다
+5. 쓰이지 않으면 정리될 수 있고, 몇 시간마다 교체
+
+Lambda 함수를 처음 부르면 Lambda 는 실행 환경을 하나 만든다.
+실행 환경은 런타임 프로세스 하나가 도는 격리된 공간이다.
+
+환경을 만들 때 Init 단계가 한 번 돈다.
+
+1. 확장(extension) 기동
+2. 런타임 기동
+3. 핸들러 밖의 코드 실행 - 모듈 읽고 전역 변수 초기화
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/b9329da23d984680c92f5cb099cef111.png)
+
+그 뒤로 Lambda 는 이 환경을 버리지 않는다.
+요청이 끝나면 얼려 두었다가, 같은 함수에 다음 요청이 오면 녹여서 다시 쓴다.
+→ 핸들러 밖에 선언한 객체가 다음 요청까지 남는 이유
+
+> "Objects declared outside of the function's handler method remain initialized."
+> - [실행 환경 수명주기](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+
+> 환경이 영원히 남지는 않는다.
+> "You should not assume that the execution environment will persist indefinitely."
+> -> 환경이 계속 남는다고 믿고 코드를 짜면 안 된다. 전역 변수 · `/tmp` 는 "있으면 쓰는 캐시" 로만 쓴다
+> "Lambda terminates execution environments every few hours"
+> -> 몇 시간마다 환경을 정리한다고 적어 둔다
+
+### Lambda 환경의 단위
+
+한 환경은 한 번에 요청 하나만 받는다.
+-> 동시에 두 요청이 오면 Lambda 는 환경을 하나 더 띄운다.
+
+실제 Lambda 에 3초 걸리는 요청 3개를 동시에 보내고, 이어서 하나씩 3개를 보내면 다음과 같다.
+
+```
+[동시#1] {"instanceId":"1ee4017c","counter":1, …}   ← INIT_START
+[동시#2] {"instanceId":"a1b48629","counter":1, …}   ← INIT_START
+[동시#3] {"instanceId":"644c6cca","counter":1, …}   ← INIT_START
+[순차#1] {"instanceId":"1ee4017c","counter":2, …}
+[순차#2] {"instanceId":"1ee4017c","counter":3, …}
+[순차#3] {"instanceId":"1ee4017c","counter":4, …}
+```
+
+- `instanceId` 는 핸들러 밖에서 한 번 만든 임의 값
+- `counter` 는 핸들러 밖 변수를 요청마다 1씩 올린 값
+
+동시에 온 요청은 환경 3개가 나눠 받았고, 차례로 온 요청은 한 환경이 이어서 받았다.
+
+> 일종의 `Executors.newCachedThreadPool()` 에 가깝다.
+> -> 놀고 있으면 다시 쓰고, 다 바쁘면 하나 더 만들고, 오래 놀면 정리한다.
+
+- ⭐ 격리 단위는 요청이 아니라 환경
+
+동시에 도는 요청끼리는 격리되지만,
+같은 환경을 차례로 쓰는 요청끼리는 메모리 · 전역 변수 · `/tmp` 를 물려받는다.
+
+## Lambda 런타임
+
+환경이 `어디서` 도는지였다면, 런타임은 그 안에서 `어떻게` 도는지다.
+환경 안의 프로세스가 런타임이고, 런타임은 아래를 끝없이 반복한다.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/bea14ddf97b3d0e95b365cf117ab220e.png)
+
+-> 그림의 ① 은 next, ② 는 얼리기, ③ 은 크래시와 리셋이다. 아래 세 절에서 하나씩 본다
+
+### 다음 요청을 받는 next()
+
+환경 안의 런타임은 Lambda 에 요청을 달라고 먼저 묻는다.
+-> Runtime API 의 `next`
+
+```
+GET http://${AWS_LAMBDA_RUNTIME_API}/2018-06-01/runtime/invocation/next
+```
+
+`next()` 는 함수 호출처럼 보이지만 실제로는 HTTP GET 이다.
+처리할 요청이 없으면 이 GET 의 응답은 요청이 생길 때까지 대기한다. - Long Polling
+
+- 문서는 시간 제한을 걸지 말라고 하고, 그동안 런타임이 얼어 있을 수 있다고 적는다.
+
+> "Do not set a timeout on the `GET` request as the response may be delayed."
+> "Between when Lambda bootstraps the runtime and when the runtime has an event to return, the runtime process might be frozen for several seconds." — [Runtime API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html)
+
+- 요청이 오면 Lambda 는 기다리던 GET 의 응답으로 그 요청을 건넨다.
+
+```
+HTTP/1.1 200 OK
+Lambda-Runtime-Aws-Request-Id: <이번 요청의 ID>
+Lambda-Runtime-Deadline-Ms: <시간 초과 시각>
+…
+
+{ 이벤트 JSON }
+```
+
+람다 컨테이너의 런타임은 이것을 무한히 반복한다.
+
+1. `next` 로 이벤트를 수신
+2. 핸들러 호출
+3. 결과를 `POST /runtime/invocation/{요청 ID}/response` 로, 실패면 `…/error` 로 보고
+4. 다시 1번부터 반복
+
+Node.js 런타임은 AWS 가 베이스 이미지의 `/var/runtime/index.mjs` 에 넣어 둔 코드다.
+루프의 한 회차는 이렇게 생겼다.
+
+```js
+// public.ecr.aws/lambda/nodejs:22.2025.04.03.11 — /var/runtime/index.mjs
+1166  let { bodyJson, headers } = await this.client.nextInvocation();
+1167  let invokeContext = new InvokeContext(headers);
+1168  invokeContext.updateLoggingContext();
+ …
+1171  this._setErrorCallbacks(invokeContext.invokeId);
+1172  this._setDefaultExitListener(invokeContext.invokeId, markCompleted);
+1173  let result = this.handler(JSON.parse(bodyJson), invokeContext.attachEnvironmentData(callbackContext), callback);
+```
+
+1166행의 `await` 가 `next` 의 응답을 기다리는 자리다.
+응답을 받은 직후 런타임은 "현재 요청" 표시를 두 군데 바꾼다.
+
+1. 1168행 `updateLoggingContext()` 
+   → 로그 줄 앞에 찍을 요청 ID ( `global[Symbol.for("aws.lambda.runtime.requestId")]` )
+2. 1171행 `_setErrorCallbacks(invokeId)` 
+   → 미처리 예외가 나면 실패를 보고할 요청 ID
+
+두 표시는 다음 `next` 응답을 받아 이 줄들을 다시 지나갈 때까지 바뀌지 않는다.
+→ 사건을 푸는 열쇠는 이 두 줄에 있다
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/e0d82c64bf7ebc1e3775e0fda18c9ea6.png)
+
+### 응답과 freezing
+
+Node.js 에서 Lambda 가 보는 "끝" 은 핸들러가 응답한 순간이다.
+
+> "Your function runs until the handler returns a response, exits, or times out." — [Node.js 핸들러](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html)
+
+`async` 핸들러가 돌려준 Promise 가 끝나면 ( 1175행 `result.then(callbackContext.succeed, …)` ) 런타임은 결과를 보고하고 다음 회차로 넘어간다.
+
+```js
+// /var/runtime/index.mjs
+838  const succeed = (result) => {
+839    done(null, result);           // → complete(result, scheduleNext)
+840  };
+ …
+432  postInvocationResponse(response, id, callback) {
+433    let bodyString = _trySerializeResponse(response);
+434    this.nativeClient.done(encodeURIComponent(id), bodyString);   // POST …/response
+435    callback();                                                     // = scheduleNext → 다시 next
+436  }
+```
+
+⭐ `async` 핸들러가 가는 이 경로에서는 이벤트 루프가 비었는지 보지 않는다.
+-> 런타임이 결과를 보고하고 다시 `next` 를 기다리는 동안, Lambda 는 환경을 얼릴 수 있다!
+=> 핸들러가 띄워 놓고 기다리지 않은 HTTP 요청 · 타이머는 이벤트 루프에 그대로 남는다!!
+
+문서의 조건은 이렇다.
+
+> "Lambda freezes the execution environment when the runtime and each extension have completed and there are no pending events." — [실행 환경 수명주기](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+
+Lambda 가 어떤 장치로 얼려지는지는 공개 문서에 없다.
+다만 문서가 "끝나지 않은 콜백은 환경을 다시 쓸 때 이어서 돈다" 고 적어 둔 것을 보면,
+프로세스 상태( 메모리 · 등록해 둔 콜백 · 타이머 )는 남고 실행만 멈춘다고 보면 된다.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/de85ae63806d175a6329da4f7eb438fa.png)
+
+그런데 얼리면 왜 날아가던 HTTP 요청까지 멈춰 있을까?
+-> Node 의 HTTP 요청은 원래 blocking 이 아니기 때문이다.
+
+1. 소켓을 열고 요청 바이트를 보낸다
+2. 이벤트 루프에 "응답이 오거나 · 오류가 나거나 · 시간이 지나면 이 콜백을 불러 줘" 라고 등록
+3. 바로 반환
+
+그 뒤 요청은 메모리 속 기록일 뿐이고, 콜백을 실제로 불러 주는 건 프로세스 안의 이벤트 루프다.
+얼리면 이벤트 루프가 돌지 않는다 → 그 요청을 마무리할 주체가 없다
+
+녹는 순간 이벤트 루프는 그때의 상태를 보고 콜백을 부른다.
+
+- 요청이 아직 가는 중이면? → 녹아 있는 동안 조금씩 처리 (DNS → 연결 → 전송)
+- 응답이 이미 와 있으면? → 정상 콜백 (아무 일 없음)
+- 요청 타임아웃 시각이 지났으면? → 밀린 타이머가 돌아 요청을 끊고 오류 콜백
+
+-> 요청은 사라지지 않고, 계속 미뤄지게 된다.
+=> 결과는 녹는 순간 요청의 상태가 정한다
+
+> Lambda 함수가 시작했지만 함수가 끝날 때까지 마치지 못한 백그라운드 프로세스나 콜백은, Lambda 가 그 실행 환경을 다시 쓸 때 이어서 실행된다.
+> "Background processes or callbacks that were initiated by your Lambda function and did not complete when the function ended resume if Lambda reuses the execution environment." — [실행 환경 수명주기](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/196635f787f92d1b69369f5b38b42b00.png)
+
+### 크래시, 리셋
+
+핸들러 바깥에서 던져진 예외는 아무도 잡지 않는다.
+Node 의 `uncaughtException` 으로 가고, 런타임은 거기서 프로세스를 끝낸다.
+
+```js
+// /var/runtime/index.mjs
+1271  process.on("uncaughtException", (error) => {
+1272    LogPatch.structuredConsole.logError("Uncaught Exception", error);
+1273    errorCallbacks.uncaughtException(error);
+1274  });
+ …
+1225  _setErrorCallbacks(invokeId) {
+1226    this.errorCallbacks.uncaughtException = (error) => {
+1227      this.client.postInvocationError(error, invokeId, () => {
+1228        process.exit(129);
+1229      });
+1230    };
+```
+
+1. 로그에 `Uncaught Exception` 을 찍는다
+2. 그때 묶여 있는 요청 ID 의 실패로 보고 ( `POST …/error` )
+3. `process.exit(129)`
+
+-> ⭐ 처음 알림의 `exit status 129` 가 여기서 나온다
+
+호출 중에 프로세스가 죽으면 Lambda 는 환경을 리셋하고, 다음 요청 때 런타임을 다시 띄운다.
+실제 Lambda 에서 요청 안에서 크래시를 내면 다음과 같다.
+
+```
+[#3 crash]  Unhandled {"errorType":"Error","errorMessage":"crash inside c0d66bcd-…", …}
+[#4 ping]   {"instanceId":"280ae387","counter":1,"tmp":["marker-1-626d828d.txt","marker-2-2b24a1b8.txt"]}
+```
+
+- #3 의 호출자는 진짜 오류를 받는다 — 자기 요청 ID 앞 보고가 받아들여졌기 때문
+- #4 는 새 프로세스라 `counter` 가 1
+
+> 리셋해도 `/tmp` 는 지우지 않는다 ( "Lambda reset does not clear the `/tmp` directory content before the next init phase." )
+
+## 직접 확인 — 실제 Lambda
+
+같은 일을 실제 Lambda 에서 일부러 일으켜 실험해봤다. ( 환경은 서론의 실험 환경 메모 그대로 )
+확인할 것은 셋이다.
+
+- 응답 뒤에 남긴 일은 언제 도는가 — 원래 시각, 다음 요청이 들어오는 시점인가
+- 거기서 터지면 누가 실패하는가
+- 웹 요청도 똑같은가
+
+처음엔 웹 요청 대신 2초 타이머를 남긴다.
+
+```js
+// app/index.mjs
+case 'leak':   // 2초 뒤 터지는 타이머만 걸고 바로 응답
+  setTimeout(() => {
+    throw new Error(`leftover callback from ${context.awsRequestId}`);
+  }, delayMs);
+  return { ...base, note: `timer(${delayMs}ms) set, NOT awaited` };
+
+case 'await':  // 같은 2초를 끝까지 기다린 뒤 응답
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  return { ...base, note: `waited ${delayMs}ms before responding` };
+```
+
+### 타이머를 남기고 응답
+
+남긴 타이머는 일부러 예외를 던지게 했다. ( 사건에서 TypeError 가 난 자리 )
+
+- #1 이 타이머만 남기고 바로 응답 → 10초 기다림 → #2 에서 실패 → #3 에서 새롭게 처리
+
+```
+[#1 leak] 200            {"instanceId":"1cf8fe82","counter":1,"note":"timer(2000ms) set, NOT awaited"}
+[#2 ping] 200 Unhandled  {"errorType":"Runtime.ExitError","errorMessage":"RequestId: ce306235-… Error: Runtime exited with error: exit status 129"}
+[#3 ping] 200            {"instanceId":"eb4ea1f6","counter":1}
+```
+
+- #2 는 아무 일도 안 하는 ping 인데 `exit status 129` 로 실패
+- #3 은 `instanceId` 가 바뀌고 `counter` 가 1 — 리셋된 새 프로세스
+
+같은 시간의 CloudWatch 로그
+
+```
+15:33:56.038  START RequestId: dbd51dfa-…   ← #1 (leak, 타이머 2초)
+15:33:56.048  END · REPORT RequestId: dbd51dfa-…  Duration: 8.27 ms
+15:34:06.610  START RequestId: ce306235-…   ← #2
+15:34:06.611  dbd51dfa-… ERROR Uncaught Exception {"errorMessage":"leftover callback from dbd51dfa-…", …}
+15:34:06.613  [ERROR] LAMBDA_RUNTIME Failed to post handler success response. Http response code: 400. {"errorMessage":"Invalid request ID","errorType":"InvalidRequestID"}
+15:34:06.657  REPORT RequestId: ce306235-…  Duration: 45.83 ms  Status: error  Error Type: Runtime.ExitError
+```
+
+- 타이머는 15:33:58 에 터져야 했지만, 실제로는 #2 가 시작한 15:34:06.610 의 1ms 뒤에 터졌다.
+→ 2초짜리 타이머가 10초 동안 실행되지 않았다
+=> 그 사이 이벤트 루프가 돌지 않았다 (freezing)
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/15/d7570eec27f0272f81bc6de63940bfba.png)
+
+#### 끝까지 기다리고 응답
+
+같은 2초를 `await` 하고 응답하면 아무 일도 없다.
+
+```
+[#1 await] 200  {"instanceId":"ee2eeb94","counter":1,"note":"waited 2000ms before responding"}   ← Duration 2005.77 ms
+[#2 ping]  200  {"instanceId":"ee2eeb94","counter":2}                                              ← 10초 뒤
+```
+
+- #1 은 2초를 다 기다린 만큼 느려짐
+- #2 는 같은 `instanceId` 에 `counter` 2 — 같은 프로세스를 그대로 다시 사용
+
+| 남은 일 | 기다림 | 안 기다림 |
+| --- | --- | --- |
+| 안 터짐 | 정상, 같은 프로세스 ( await 실험 · counter 2 ) | 정상 — 다음 요청 때 조용히 돈다 ( 아래 웹 요청 "다 보낸 뒤 응답" ) |
+| 터짐 | 자기 요청이 진짜 오류로 실패 ( "크래시, 리셋" 의 #3 ) | 다른 요청이 `exit status 129` ( leak 실험 · 사건 ) |
+
+-> `exit status 129` 는 "안 기다림" 과 "터짐" 이 겹칠 때만 난다
+
+### 웹 요청을 남기고 응답
+
+운영에서 문제가 된 것은 타이머가 아니라 웹 요청이었다.
+3초 뒤에 답하는 상대 함수를 하나 더 두고, #1 이 요청만 보내고 바로 응답하게 했다.
+그후, 10초 간격으로 #2 · #3 을 요청한다.
+
+콜백은 사건처럼 `err` 를 보지 않고 결과부터 읽는다.
+
+```js
+// app/index.mjs — 웹훅 라이브러리처럼 (err, res) 콜백 하나로 감쌌다. 실패면 res 없이 err 만
+send(event.url, opts, (err, res) => {
+  // err 면 res 가 없어 TypeError
+  if (res.status !== 200) console.log('webhook failed');   
+});
+return { ...base, note: 'request NOT awaited' };
+```
+
+얼기 전에 어디까지 갔는지에 따라 답이 갈리게 된다.
+
+ #2 때 TCP 연결, #3 때 TLS · 전송. #2 는 정상
+
+- 보내자마자 응답 → DNS 까지만 가고 freezing. 그 뒤로 녹을 때마다 한 걸음씩
+	- ⭐ 이때 "TCP 연결" 로그는 #2 의 요청 ID 로 찍힌다
+	- 로그 ID 는 그 일을 남긴 요청이 아니라 그때 돌던 요청
+- 다 보낸 뒤 응답 → 상대는 이쪽이 얼어 있는 동안 200 으로 답했다.
+	- #2 가 녹여지는 순간 그 응답으로 정상 콜백
+	- #2 는 정상
+- 보내자마자 응답 + 보낸 순간부터 재는 타임아웃 5초
+	- 녹는 순간 지난 타임아웃이 터져 오류 콜백
+
+마지막 경우의 로그다.
+
+```
+19:12:15.390  START RequestId: 7a314594-…   ← #2
+19:12:15.391  137a30b9-… INFO   [http-leak] +12491ms wall timeout 5000ms
+19:12:15.393  137a30b9-… INFO   [http-leak] +12493ms callback err=ABORT_ERR The operation was aborted res=undefined
+19:12:15.403  137a30b9-… ERROR  Uncaught Exception {"errorType":"TypeError","errorMessage":"Cannot read properties of undefined (reading 'status')", …}
+19:12:15.423  [ERROR] LAMBDA_RUNTIME Failed to post handler success response. Http response code: 400. {"errorMessage":"Invalid request ID","errorType":"InvalidRequestID"}
+19:12:15.452  REPORT RequestId: 7a314594-…  Duration: 61.49 ms  Status: error  Error Type: Runtime.ExitError
+```
+
+-> 사건 로그와 같은 모양이다.
+같은 TypeError 가 앞 요청( #1 ) ID 로 찍히고, 400, 그리고 #2 가 `exit status 129`
+
+> 타임아웃을 "연결된 뒤부터" 재는 것( Node `req.setTimeout` )으로 바꾸면 터지지 않을수 있다.
+> -> 연결이 되기 전에 얼어서 타이머가 시작조차 안 했기 때문
+> -> 타임아웃은 언제부터 재느냐로 결과가 갈린다
+
+## 다시 그 사건
+
+이제 처음 장면을 다시 본다.
+
+처음엔 바로 앞 요청 B 의 웹훅이 범인이라고 봤다. 크래시 로그 줄의 요청 ID 가 B 였기 때문이다.
+그런데 같은 웹훅 라이브러리로 재현해 보니, 한 번 녹는 것으로는 다음 요청이 죽지 않았다.
+
+콜백은 `err` 를 보지 않고 `res.status` 부터 읽는다.
+
+```js
+// 사건 코드를 줄인 것
+slack.webhook({ … }, (err, res) => {
+  if (res.status != 'ok') {      // 3번 다 실패하면 res 없이 err 만 넘어온다 → res 가 undefined
+    console.log(res);
+  }
+});
+return { statusCode: 500, … };   // 웹훅을 기다리지 않고 반환
+```
+
+웹훅 라이브러리( slack-node 0.1.8 )는 시도마다 10초 타임아웃을 두고, 실패하면 다시 보내 최대 3번까지 시도한다. ( 재시도 사이 대기 0 )
+
+녹는 순간 지난 타임아웃이 시도를 끊어도, 라이브러리가 그 실패를 받아 다음 시도를 시작한다. 콜백은 아직 불리지 않는다.
+-> 콜백이 오류로 불리려면 3번이 다 끊겨야 한다
+
+그 환경의 로그를 처음부터 다시 보니, B 앞에도 같은 실패가 줄줄이 있었다. 요청 사이 간격은 대부분 10초를 넘었다 ( 9~30초 ).
+
+```
+11:00:57  실패 → 웹훅 남김 ( 1번째 시도 )                ❄
+11:01:15  다른 요청이 녹임 → 1번째 끊김 · 2번째 시도      ❄
+11:01:45  다른 요청이 녹임 → 2번째 끊김 · 3번째 시도      ❄
+11:01:54  B 가 녹임 → 아직 10초 전이라 그대로            ❄
+11:02:06  C 가 녹임 → 3번째 끊김 → 재시도 바닥
+          → 콜백 err → res.status 에서 TypeError → C 가 exit 129
+```
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/fb84a18a75c62dce2a4dd8fb891144bc.png)
+
+⭐ C 를 죽인 건 B 가 아니라, 70초 전 · 요청 4개 앞에서 남긴 웹훅이었다.
+
+- 그 실패의 알림이 채널에 두 번( 11:01:15 · 11:01:54 ) 올라왔다
+  -> 시도가 상대에 닿고 응답을 받기 전에 얼었고, 다음에 녹을 때 지난 타임아웃 쪽으로 처리됐다는 흔적
+
+실제 Lambda 에서 같은 라이브러리 · 실제 웹훅으로 다시 해 봤다.
+#1 이 웹훅을 남기고 응답한 뒤, 짧은 요청을 12초 간격으로 계속 보냈다.
+
+```
+19:36:15.647  acc08744(#2)  attempt 1 end err=ETIMEDOUT(connect)   ← #3 이 녹일 때
+19:36:40.893  05eeb91b(#4)  attempt 2 end err=ETIMEDOUT(connect)   ← #5 가 녹일 때
+19:37:05.959  00f98251(#6)  attempt 3 end err=ETIMEDOUT(connect)   ← #7 이 녹일 때
+19:37:05.972  00f98251(#6)  ERROR Uncaught Exception {"errorType":"TypeError","errorMessage":"Cannot read properties of undefined (reading 'status')", …}
+[#7 ping] 200 Unhandled  {"errorType":"Runtime.ExitError", … "exit status 129"}
+```
+
+-> 사건과 같은 모양이다. 웹훅을 남긴 #1 은 75초 전에 끝났고, 죽은 건 #7 이다.
+( 사건 로그에는 `err` 내용이 남지 않았다 — 재현에서는 3번째 시도의 `ETIMEDOUT` )
+
+핵심은 두 흐름이 어긋나는 데 있다.
+Lambda 는 프로세스 안을 들여다보지 않고, `이 환경에 지금 어떤 요청을 맡겼나` 만 안다.
+
+녹은 직후 Lambda 는 이 환경에 C 를 맡겼다고 알고 있지만, 프로세스 안의 "현재 요청" 표시는 아직 B 다.
+→ 예외는 B 의 이름으로 보고되고 거절되며, 프로세스가 죽은 대가는 C 가 치른다
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/e0575014472d76a279731f900d0c3eda.png)
+
+=> Lambda 가 덜 끝난 요청을 풀어 준 게 아니다. 앞선 요청의 코드가 일을 남긴 채 "끝났다" 고 응답했고, 그 남은 일이 몇 요청 뒤의 시간에 터졌다.
+
+자기 요청 안에서 터졌다면 호출자는 진짜 오류를 받았을 것이다. ( 앞의 2×2 표 )
+처음 받은 알림에 원인 단서 없이 `exit status 129` 만 있던 이유가 이것이다.
+
+## 코드 개선
+
+남은 일이 있다면, 응답 전에 끝낸다.
+실패해도 되는 알림이라도 Promise 로 감싸 `await` 하고, 결과와 상관없이 `resolve` 한다.
+
+```js
+function notify(slack, text) {
+  return new Promise((resolve) => {
+    slack.webhook({ text }, (err, res) => {
+      if (err || res?.status !== 'ok') console.log('알림 실패', err?.message ?? res);
+      // 알림 실패가 요청 실패로 번지지 않게
+      resolve();   
+    });
+  });
+}
+
+// 기본 10초 × 최대 3회 — 기다리면 응답이 그만큼 늦어질 수 있다
+slack.timeout = 3000;     
+slack.maxAttempts = 1;
+
+// catch 안에서
+await notify(slack, `처리 실패: ${e.message}`);
+```
+
+`err` 만 확인하고 기다리지 않으면 다음 요청은 안전해지지만,
+알림은 여전히 얼면서 멈췄다가 녹을 때 실패할 수 있다.
+→ 알림을 확실히 보내려면 `await` 까지 해야 한다
+
+> 다만 `await` 로 감싸기만 하면 콜백 안의 예외까지 잡히는 건 아니다.
+> 콜백은 나중에 이벤트 루프가 따로 부르기 때문에, 그 안에서 던진 예외는 바깥 `await` · `try/catch` 로 올라오지 않고 `uncaughtException` 이 된다. Lambda 에서는 그 요청이 실패하고 프로세스가 리셋된다
+> -> 그래서 `notify` 는 콜백 안에서 `err` 부터 보고, 무슨 일이 있어도 `resolve()` 한다. 실패를 위로 올리려면 `throw` 대신 `reject(err)`
+
+대가는 실패한 요청이 웹훅 응답 시간만큼 늦어지는 것뿐이다.
+그 사이 들어온 다른 요청은 다른 환경이 받는다.
+
+![image](https://assets.youngsu5582.today/obsidian/2026/12/16/ddf49b9aa916266f36f14b7bd1351af5.png)
+
+알림에 `exit status 129` 만 있고 원인 문구가 없으면, 그 요청보다 같은 환경의 앞 요청들이 남긴 일을 먼저 의심한다.
+-> 로그 ID 가 가리키는 바로 앞 요청에서 멈추지 않는다. 재시도가 있는 작업이면 몇 요청 앞까지 거슬러 본다
+
+## 마무리
+
+| 개념        | 동작                                                         |
+| --------- | ---------------------------------------------------------- |
+| Lambda 환경 | 프로세스 하나를 얼렸다 녹이며 재사용, 한 번에 요청 하나                           |
+| 런타임 루프    | `next` ( HTTP GET, 요청이 생길 때 응답 ) → 핸들러 → 결과 보고 → 다시 `next` |
+| "끝" 과 얼리기 | `async` 핸들러가 응답하면 끝, 이벤트 루프는 보지 않는다 → 그 뒤 환경을 얼린다          |
+| 크래시, 리셋    | 미처리 예외 → 묶인 요청 ID 앞 보고 → `exit(129)` → 리셋, `/tmp` 는 남음     |
+| 재시도와 얼리기  | 녹을 때마다 지난 타임아웃이 시도를 하나씩 끊음 → 3번이면 몇 요청 뒤에 터짐               |
+
+Lambda 에서 "끝" 은 핸들러가 응답한 순간이다.
+그 뒤에 남겨 둔 일은 같은 환경을 다음에 쓰는 요청의 몫이 된다.
+
+람다 꽤나 단순하면서 복잡할지도..?
+
+## 참고
+
+- [Understanding the Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+- [Using the Lambda runtime API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html) · [Building a custom runtime](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html)
+- [Define Lambda function handler in Node.js](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-handler.html) · [Node.js context object](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-context.html)
+- [Understanding Lambda function scaling](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html) · [Operating Lambda: Performance optimization – Part 1](https://aws.amazon.com/blogs/compute/operating-lambda-performance-optimization-part-1/)
+- [Deploy Node.js Lambda functions with container images](https://docs.aws.amazon.com/lambda/latest/dg/nodejs-image.html) · [aws-lambda-runtime-interface-emulator](https://github.com/aws/aws-lambda-runtime-interface-emulator)
+- [aws-lambda-nodejs-runtime-interface-client v3.3.0](https://github.com/aws/aws-lambda-nodejs-runtime-interface-client/tree/v3.3.0) — 같은 구조의 공개 소스 ( `src/Runtime.js` · `src/index.mjs` )
+- [docker pause](https://docs.docker.com/reference/cli/docker/container/pause/) · [cgroup freezer](https://docs.kernel.org/admin-guide/cgroup-v1/freezer-subsystem.html)
+- 런타임 코드: `public.ecr.aws/lambda/nodejs:22.2025.04.03.11` 의 `/var/runtime/index.mjs` ( `docker run --rm --entrypoint cat <이미지> /var/runtime/index.mjs` )
+- 실험 코드: [youngsu5582/playground — lambda-freeze-playground ( e1072c3 )](https://github.com/youngsu5582/playground/tree/e1072c30b3aaea3c7db5f3d77be28901648f0ae8/lambda-freeze-playground)
