@@ -22,13 +22,10 @@ export async function uploadAdminImage(file: File): Promise<string> {
     body: formData,
   });
 
-  if (!response.ok) {
-    throw new Error("업로드 실패");
-  }
-
-  const data = await response.json();
-  if (!data.success || !data.files || data.files.length === 0) {
-    throw new Error(data.error || "업로드 실패");
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data?.success || !data.files?.length) {
+    // 서버가 파일을 거절하면 사유(용량 · 형식)는 rejectedFiles 에 있다.
+    throw new Error(data?.rejectedFiles?.[0]?.error || data?.error || "업로드 실패");
   }
 
   return data.files[0].path;
