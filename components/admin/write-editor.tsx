@@ -21,6 +21,7 @@ import {
 import { TagInput } from "@/components/admin/tag-input";
 import { WorkbenchPanel } from "@/components/admin/workbench-panel";
 import { RelatedPostsField } from "@/components/admin/related-posts-field";
+import { ThumbnailField } from "@/components/admin/thumbnail-field";
 import { MarkdownToolbar } from "@/components/admin/markdown-toolbar";
 import { handleMarkdownIndentKeyDown } from "@/components/admin/markdown-editor-keyboard";
 import {
@@ -1022,16 +1023,7 @@ export default function WritePage({ onBack }: { onBack?: () => void } = {}) {
             <TagInput label="태그" values={tags} suggestions={allTags} onChange={setTags} />
           </div>
 
-          {/* Thumbnail */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-muted-foreground">썸네일 URL</label>
-            <input
-              value={thumbnail}
-              onChange={(e) => setThumbnail(e.target.value)}
-              placeholder="https://... 또는 /assets/img/..."
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
-            />
-          </div>
+          <ThumbnailField value={thumbnail} onChange={setThumbnail} />
 
           <RelatedPostsField
             posts={allPosts}
