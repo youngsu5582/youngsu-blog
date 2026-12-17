@@ -177,6 +177,33 @@ describe("Admin edit page", () => {
     });
   });
 
+  it("썸네일 파일을 고르면 업로드한 주소를 frontmatter image 로 저장한다", async () => {
+    const baseFetch = fetch as unknown as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/admin/upload") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ success: true, files: [{ path: "/assets/img/uploads/cover.webp" }] }), { status: 200 }),
+        );
+      }
+      return baseFetch(input, init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<EditPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /긴 글 테스트/ }));
+    const editor = await screen.findByPlaceholderText("마크다운으로 작성하세요...");
+
+    const file = new File(["png"], "cover.png", { type: "image/png" });
+    fireEvent.change(screen.getByLabelText("썸네일 파일"), { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByLabelText("썸네일 URL")).toHaveProperty("value", "/assets/img/uploads/cover.webp"));
+
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true });
+    await waitFor(() => {
+      const saveCall = fetchMock.mock.calls.find(([url, init]) => url === "/api/admin/edit" && init?.method === "POST");
+      expect(JSON.parse(String(saveCall?.[1]?.body)).frontmatter.image).toBe("/assets/img/uploads/cover.webp");
+    });
+  });
+
   it("미저장 변경이 있으면 목록으로 돌아가기 전에 확인한다", async () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);

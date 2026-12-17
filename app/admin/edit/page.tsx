@@ -24,6 +24,7 @@ import {
 import { TagInput } from "@/components/admin/tag-input";
 import { WorkbenchPanel } from "@/components/admin/workbench-panel";
 import { RelatedPostsField } from "@/components/admin/related-posts-field";
+import { ThumbnailField } from "@/components/admin/thumbnail-field";
 import { MarkdownToolbar } from "@/components/admin/markdown-toolbar";
 import { handleMarkdownIndentKeyDown } from "@/components/admin/markdown-editor-keyboard";
 import {
@@ -1007,6 +1008,14 @@ export default function EditPage() {
                         onChange={(tags) => setFrontmatter({ ...frontmatter, tags: tags })}
                       />
                     </div>
+
+                    {/* Note 스키마에는 image 가 없다. 비우면 키를 지워 `image: ""` 를 남기지 않는다. */}
+                    {selectedItem.collection !== "notes" && (
+                      <ThumbnailField
+                        value={typeof frontmatter.image === "string" ? frontmatter.image : ""}
+                        onChange={(image) => setFrontmatter((prev) => ({ ...prev, image: image || undefined }))}
+                      />
+                    )}
 
                     <RelatedPostsField
                       posts={items}
