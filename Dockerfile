@@ -26,11 +26,13 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
-COPY --from=builder --chown=node:node /app/public ./public
-COPY --from=builder --chown=node:node /app/.next ./.next
-COPY --from=builder --chown=node:node /app/.velite ./.velite
-COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+# 자주 바뀌지 않는 것부터 복사한다. 앞 층이 그대로면 그 층을 재사용하므로 node_modules(수 GB)를
+# 배포마다 새로 만들지 않는다. deps 단계는 lockfile 이 같으면 이전 결과를 그대로 쓴다.
+COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/package.json ./package.json
+COPY --from=builder --chown=node:node /app/public ./public
+COPY --from=builder --chown=node:node /app/.velite ./.velite
+COPY --from=builder --chown=node:node /app/.next ./.next
 
 USER node
 EXPOSE 3000
