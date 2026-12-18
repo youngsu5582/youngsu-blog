@@ -69,6 +69,17 @@ jobs:
           set -Eeuo pipefail
           /home/yeongsu/projects/homelab-infra/scripts/deploy-youngsu-blog-admin.sh
 
+      # 배포마다 이전 이미지가 이름 없이 남고(하나에 3GB 남짓) 빌드 캐시가 쌓여 홈서버 디스크를 채운다.
+      # :local(지금) · :rollback(직전)은 이름이 있어 남는다. 빌드 캐시는 72시간 동안 안 쓴 것만 지운다.
+      # 정리가 실패해도 배포는 이미 끝났으므로 배포 실패로 보지 않는다.
+      - name: Prune old Admin images and build cache
+        continue-on-error: true
+        run: |
+          set -Eeuo pipefail
+          docker image prune --force --filter "label=com.docker.compose.project=youngsu-blog-admin"
+          docker builder prune --force --filter "until=72h"
+          df -h /
+
   notify:
     name: Notify Slack
     if: ${{ always() }}
