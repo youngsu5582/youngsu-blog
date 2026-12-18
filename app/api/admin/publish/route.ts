@@ -9,6 +9,7 @@ import { buildContentFilePath, isAllowedGeneratedPath, normalizeRepoRelativePath
 import { BLOG_REPO_ROOT } from "@/lib/blog-repo-root";
 import { fetchPublishBranch, getOpenPublishPr, PublishPrError } from "@/lib/publish-pr";
 import { findPrConflicts, recordPrBaselineAt } from "@/lib/publish-pr-baseline";
+import { englishFrontmatterUpdate } from "@/lib/admin-publish-english";
 import matter from "gray-matter";
 
 function git(args: string[], cwd: string) {
@@ -185,11 +186,11 @@ function prepareFiles(posts: PublishPost[], sourceRoot: string, targetRoot: stri
       const targetEnPath = buildContentFilePath(collection, enSlug, targetRoot);
       if (sourceEnPath) checkSourceVersion(sourceEnPath.repoPath);
       if (sourceEnPath && targetEnPath && copyRepoFile(sourceEnPath.repoPath, sourceRoot, targetRoot)) {
-        const enUpdate: Record<string, unknown> = {
-          categories: frontmatter.categories,
-          tags: frontmatter.tags,
-          image: frontmatter.image,
-        };
+        const enUpdate = englishFrontmatterUpdate(
+          matter(fs.readFileSync(sourceKoPath.absPath, "utf-8")).data,
+          matter(fs.readFileSync(targetEnPath.absPath, "utf-8")).data,
+          frontmatter,
+        );
         if (collection === "posts" || collection === "notes") enUpdate.draft = false;
         updateFrontmatter(targetEnPath.absPath, enUpdate);
         prepareMove(targetEnPath.repoPath, targetEnPath.absPath);
