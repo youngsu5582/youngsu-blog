@@ -44,16 +44,16 @@ jobs:
              test -n "$(git -C "$BLOG_DEPLOY_DIR" ls-files --others --exclude-standard)"; then
             echo "Blog deploy checkout is dirty; refusing automatic Admin deployment." >&2
             git -C "$BLOG_DEPLOY_DIR" status --short
+            echo "배포 폴더는 손대지 않는 사본이다. 바뀐 내용이 필요 없으면 비우고 다시 돌린다:" >&2
+            echo "  git -C $BLOG_DEPLOY_DIR reset --hard && git -C $BLOG_DEPLOY_DIR clean -fd" >&2
             exit 1
           fi
 
-          git -C "$BLOG_DEPLOY_DIR" fetch --prune origin main
-          if git -C "$BLOG_DEPLOY_DIR" show-ref --verify --quiet refs/heads/main; then
-            git -C "$BLOG_DEPLOY_DIR" checkout main
-          else
-            git -C "$BLOG_DEPLOY_DIR" checkout -b main --track origin/main
-          fi
-          git -C "$BLOG_DEPLOY_DIR" merge --ff-only origin/main
+          # 배포 폴더는 트리거된 커밋을 그대로 꺼낸다. 빨리감기만 하면 main 이 force-push 로
+          # 바뀐 뒤 이전 HEAD 에서 나아갈 수 없어 배포가 계속 멈춘다.
+          git -C "$BLOG_DEPLOY_DIR" fetch --prune --no-tags origin main
+          git -C "$BLOG_DEPLOY_DIR" fetch --no-tags origin "$GITHUB_SHA"
+          git -C "$BLOG_DEPLOY_DIR" checkout --force -B main "$GITHUB_SHA"
 
           deployed_sha="$(git -C "$BLOG_DEPLOY_DIR" rev-parse HEAD)"
           if [ "$deployed_sha" != "$GITHUB_SHA" ]; then
